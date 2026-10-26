@@ -14,6 +14,8 @@ import { onScopeDispose, ref, watch } from 'vue'
 import { useCharacterNotebookStore, useCharacterStore } from '../'
 import { useAiriRuntimePrompt } from '../../../composables/use-airi-runtime-prompt'
 import { useLLM } from '../../ai/chat-llm/llm'
+import { useChatStore } from '../../chat'
+import { useChatSessionStore } from '../../chat/session-store'
 import { useModsServerChannelStore } from '../../mods/api/channel-server'
 import { useAiriCardStore } from '../../modules/airi-card'
 import { useConsciousnessStore } from '../../modules/consciousness'
@@ -318,6 +320,8 @@ export const useCharacterOrchestratorStore = defineStore('character-orchestrator
   const cardStore = useAiriCardStore()
   // Spark notifications answer as the selected character, so they use its emotion sample.
   const runtimePrompt = useAiriRuntimePrompt({ emotionExample: () => cardStore.activeCard?.extensions?.airi?.modules?.prompt?.emotionExample })
+  const chatStore = useChatStore()
+  const chatSession = useChatSessionStore()
   const initiativeStore = useInitiativeStore()
 
   const processing = ref(false)
@@ -635,13 +639,16 @@ export const useCharacterOrchestratorStore = defineStore('character-orchestrator
       }),
     )
 
-    // The active card decides whether the character speaks unprompted. Switching
-    // cards restarts the lull timer under the new card's settings; a card
-    // without initiative leaves it stopped, since start() is a no-op while off.
-    // Each card keeps its own memory, mind, and temperament.
+    // The active session's character decides whether she speaks unprompted,
+    // not the selected card. A session switch or a character edit restarts the
+    // lull timer with the new settings. Without initiative, start() does nothing.
+    // Each character keeps its own memory, mind, and temperament.
     eventUnsubscribes.push(
       watch(
-        () => [cardStore.activeCardId, cardStore.activeCard?.extensions?.airi?.modules?.initiative] as const,
+        () => {
+          const cardId = chatStore.personaOf(chatSession.activeSessionId)
+          return [cardId, cardStore.getCard(cardId)?.extensions?.airi?.modules?.initiative] as const
+        },
         ([cardId, settings]) => {
           initiativeStore.stop()
           if (cardId)

@@ -151,8 +151,13 @@ function assignLane(track: TimelineTrack, depth: number, start: number): number 
 
 /** Frees the lane of a span that ended or was abandoned. */
 function releaseLane(state: TimelineState, span: TimelineSpan, end: number): void {
-  const busyUntil = state.tracks.get(span.track)?.lanes[span.depth]
-  if (busyUntil && busyUntil[span.lane] === Number.POSITIVE_INFINITY)
+  const lanes = state.tracks.get(span.track)?.lanes
+  // `assignLane` gives every span a depth that is an index of `lanes`. The check
+  // stops a state from another origin: a depth such as `__proto__` reads a prototype, not a lane.
+  if (!lanes || !Object.hasOwn(lanes, span.depth))
+    return
+  const busyUntil = lanes[span.depth]
+  if (busyUntil[span.lane] === Number.POSITIVE_INFINITY)
     busyUntil[span.lane] = end
 }
 

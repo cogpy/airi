@@ -1,12 +1,25 @@
 import type { VideoSite } from './types'
 
+/**
+ * Whether `host` is `domain` or one of its subdomains.
+ *
+ * A substring test is not enough: `youtube.com.example.com` and
+ * `notyoutube.com` both contain `youtube.com`.
+ *
+ * @example
+ * isHostOf('www.youtube.com', 'youtube.com')
+ * // => true
+ */
+function isHostOf(host: string, domain: string): boolean {
+  return host === domain || host.endsWith(`.${domain}`)
+}
+
 export function detectSiteFromUrl(url: string): VideoSite {
   try {
-    const parsed = new URL(url)
-    const host = parsed.hostname
-    if (host.includes('youtube.com') || host.includes('youtu.be'))
+    const host = new URL(url).hostname
+    if (isHostOf(host, 'youtube.com') || isHostOf(host, 'youtu.be'))
       return 'youtube'
-    if (host.includes('bilibili.com') || host.includes('b23.tv'))
+    if (isHostOf(host, 'bilibili.com') || isHostOf(host, 'b23.tv'))
       return 'bilibili'
     return 'unknown'
   }
@@ -19,7 +32,7 @@ export function extractVideoId(site: VideoSite, url: string): string | undefined
   try {
     const parsed = new URL(url)
     if (site === 'youtube') {
-      if (parsed.hostname.includes('youtu.be'))
+      if (isHostOf(parsed.hostname, 'youtu.be'))
         return parsed.pathname.replace('/', '') || undefined
       return parsed.searchParams.get('v') || undefined
     }

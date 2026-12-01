@@ -69,6 +69,17 @@ export interface InitiativePlan {
 }
 
 /**
+ * Where local time stands against the hour the other party usually leaves.
+ * Typically from `departureTiming` of the memory module.
+ */
+export interface Lateness {
+  /** Milliseconds after the usual departure. Negative before it. */
+  pastUsualMs: number
+  /** How sure the character is of the habit, `0` to `1`. Values outside are clamped. */
+  confidence: number
+}
+
+/**
  * A draw for the chance mode of {@link decideInitiative}.
  *
  * Supplied by the caller, like the clock, so the decision stays pure: a test
@@ -130,6 +141,13 @@ export interface InitiativeState {
   activities?: readonly string[]
   /** When she last suggested an activity. Omit if never. */
   lastActivityAt?: number
+  /**
+   * Where local time stands against the usual departure of the other party.
+   * Enables a remark on the late hour. Omit while the habit is unknown.
+   */
+  lateness?: Lateness
+  /** When she last remarked on the late hour. Omit if never. */
+  lastLateNightAt?: number
   /**
    * A draw for the chance mode. Omit for the threshold mode, where she speaks
    * as soon as the urge reaches the threshold.
@@ -232,6 +250,32 @@ export interface InitiativeConfig {
    * @default 0.5
    */
   activityWeight: number
+  /**
+   * How long before the usual departure the late hour starts to press.
+   *
+   * @default 1800000
+   */
+  lateNightLeadMs: number
+  /**
+   * Time after the lead at which the urge about the late hour reaches ~63%.
+   *
+   * @default 2700000
+   */
+  lateNightScaleMs: number
+  /**
+   * Longest time after the usual departure that still counts as late. Later
+   * than that is the next day, not a late night.
+   *
+   * @default 14400000
+   */
+  lateNightSpanMs: number
+  /**
+   * Time after a remark on the late hour at which she recovers ~63% of the
+   * urge to make another. Long, so she says it about once a night.
+   *
+   * @default 21600000
+   */
+  lateNightRecoveryMs: number
   /**
    * Chance mode: mean wait for her to speak while the urge holds exactly at
    * the threshold. A higher urge shortens the wait, and a lower one lengthens it.
@@ -344,6 +388,18 @@ export type InitiativeDecision
       novelty: number
       tempo: number
     }
+    | {
+      act: true
+      /** It is about the hour the other party usually leaves, or later. She remarks on it. */
+      kind: 'late-night'
+      topicAtomId?: undefined
+      /** Milliseconds after the usual departure. Negative before it. */
+      pastUsualMs: number
+      urge: number
+      silencePressure: number
+      confidence: number
+      tempo: number
+    }
 
 type InitiativeAct = Extract<InitiativeDecision, { act: true }>
 
@@ -362,6 +418,10 @@ export function createDefaultInitiativeConfig(): InitiativeConfig {
     reunionScaleMs: 1_800_000,
     reunionWindowMs: 60_000,
     activityWeight: 0.5,
+    lateNightLeadMs: 1_800_000,
+    lateNightScaleMs: 2_700_000,
+    lateNightSpanMs: 14_400_000,
+    lateNightRecoveryMs: 21_600_000,
     meanWaitAtThresholdMs: 20_000,
     hazardExponent: 2,
     hazardFloor: 0.5,
@@ -447,6 +507,8 @@ export function initiativeTempo(arousal: number | undefined, config: Partial<Ini
  *   read the silence, because an absence is a silence by definition.
  * - check-in: silence pressure × how apt asking about the plan is.
  * - activity: boredom × `activityWeight` × novelty of suggesting one.
+ * - late-night: silence pressure × lateness × confidence in the habit ×
+ *   novelty of remarking on it.
  */
 function bestAct(state: InitiativeState, config: InitiativeConfig, tempo: number): InitiativeAct | undefined {
   const silenceMs = Math.max(0, state.now - state.lastInteractionAt) * tempo
@@ -500,6 +562,14 @@ function bestAct(state: InitiativeState, config: InitiativeConfig, tempo: number
     consider({ act: true, kind: 'activity', activity, urge: boredom * clampUnit(config.activityWeight) * novelty, boredom, novelty, tempo })
   }
 
+  const lateness = state.lateness
+  if (lateness && Number.isFinite(lateness.pastUsualMs) && lateness.pastUsualMs <= config.lateNightSpanMs) {
+    const confidence = clampUnit(lateness.confidence)
+    const late = saturate(lateness.pastUsualMs + config.lateNightLeadMs, config.lateNightScaleMs)
+    const novelty = state.lastLateNightAt === undefined ? 1 : saturate(state.now - state.lastLateNightAt, config.lateNightRecoveryMs)
+    consider({ act: true, kind: 'late-night', pastUsualMs: lateness.pastUsualMs, urge: silencePressure * late * confidence * novelty, silencePressure, confidence, tempo })
+  }
+
   return best
 }
 
@@ -526,7 +596,7 @@ function fires(urge: number, chance: InitiativeChance, config: InitiativeConfig)
 /**
  * Decides whether to speak unprompted, and on what.
  *
- * Six kinds of act compete, and the most urgent one wins:
+ * Seven kinds of act compete, and the most urgent one wins:
  * - `topic` picks up a subject that came up earlier. Its urge is the product
  *   of how long the silence has run, how much attention the subject holds,
  *   and how fresh it is. A product rather than a sum, because each term is a
@@ -537,6 +607,7 @@ function fires(urge: number, chance: InitiativeChance, config: InitiativeConfig)
  * - `reunion` greets the other party right after they come back. Only with `returned`.
  * - `check-in` asks how a plan of the other party went. Only with `plans`.
  * - `activity` suggests something to do together after a long lull. Only with `activities`.
+ * - `late-night` remarks on the late hour. Only with `lateness`.
  *
  * Arousal scales how fast every silence presses on her. Without a `chance`
  * draw, she speaks when the urge reaches the threshold. With one, the urge

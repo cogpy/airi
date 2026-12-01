@@ -429,3 +429,40 @@ describe('decideInitiative activity', () => {
     expect(afterMusing).toMatchObject({ act: true, kind: 'activity' })
   })
 })
+
+describe('decideInitiative late-night', () => {
+  const HOUR = 3_600_000
+  const lateState = (overrides: Partial<InitiativeState> = {}) => stateWith({
+    candidates: [],
+    lateness: { pastUsualMs: HOUR, confidence: 0.8 },
+    ...overrides,
+  })
+
+  it('remarks on the hour in a lull past the usual departure', () => {
+    expect(decideInitiative(lateState())).toMatchObject({ act: true, kind: 'late-night', pastUsualMs: HOUR })
+  })
+
+  it('stays quiet well before the usual departure', () => {
+    expect(decideInitiative(lateState({ lateness: { pastUsualMs: -2 * HOUR, confidence: 0.8 } })).act).toBe(false)
+  })
+
+  it('does not treat the next day as a late night', () => {
+    expect(decideInitiative(lateState({ lateness: { pastUsualMs: 10 * HOUR, confidence: 0.8 } })).act).toBe(false)
+  })
+
+  it('stays quiet while the conversation is live', () => {
+    expect(decideInitiative(lateState({ lastInteractionAt: NOW - 1000 })).act).toBe(false)
+  })
+
+  it('says it about once a night', () => {
+    expect(decideInitiative(lateState({ lastLateNightAt: NOW - HOUR })).act).toBe(false)
+  })
+
+  it('stays quiet while unsure of the habit', () => {
+    expect(decideInitiative(lateState({ lateness: { pastUsualMs: HOUR, confidence: 0.1 } })).act).toBe(false)
+  })
+
+  it('ignores a non-finite lateness', () => {
+    expect(decideInitiative(lateState({ lateness: { pastUsualMs: Number.NaN, confidence: 0.8 } })).act).toBe(false)
+  })
+})

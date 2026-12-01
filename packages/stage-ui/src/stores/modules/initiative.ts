@@ -1,26 +1,37 @@
+import type { HeldOpinion, Opinion } from '@proj-airi/cognitive-airicog/affect'
 import type { TopicAttention } from '@proj-airi/cognitive-airicog/attention'
 import type { InitiativeDecision, RaisedTopic, ReturnedPresence, UnansweredInitiative } from '@proj-airi/cognitive-airicog/initiative'
-import type { Anticipation, Episode } from '@proj-airi/cognitive-airicog/memory'
+import type { Anticipation, ArrivalTiming, CuedEpisode, Episode, Routine } from '@proj-airi/cognitive-airicog/memory'
 import type { Temperament, TemperamentSnapshot } from '@proj-airi/cognitive-airicog/ontogenesis'
 
 import type { AiriExtension } from '../../types/airiCard'
 
 import {
+  arrivalTiming,
   asInitiativeCandidates,
   asInitiativePlans,
   createAnticipation,
   createDefaultInitiativeConfig,
   createOrchestrator,
+  createRoutine,
   createTemperament,
   createTopicAttention,
   decideInitiative,
+  departureTiming,
+  heldOpinions,
   mergeCandidates,
+  noteArrival,
+  noteDeparture,
+  noteFeeling as noteOpinionFeeling,
   recall,
+  recallForCue,
+  rehearse,
   shouldRetain,
   shouldRetainAnticipation,
   topicAttentionEcanConfig,
 } from '@proj-airi/cognitive-airicog'
 import { useDocumentVisibility, useLocalStorage } from '@vueuse/core'
+import { getHours, getMinutes } from 'date-fns'
 import { defineStore } from 'pinia'
 import { array, number, object, optional, picklist, safeParse, string } from 'valibot'
 import { computed, ref, watch } from 'vue'
@@ -42,6 +53,23 @@ const MAX_KEPT_EPISODES = 200
 
 /** Most plans held for one character. The oldest one goes first. */
 const MAX_PLANS = 20
+
+/**
+ * Shortest absence that counts toward the routine. A shorter gap is a break
+ * within a day, not the end of one, so it says nothing about when the user
+ * usually comes and goes.
+ */
+const ROUTINE_MIN_AWAY_MS = 4 * 3_600_000
+
+/** How long a memory that came back stays out of the next callbacks. */
+const CALLBACK_REOFFER_MS = 30 * 60_000
+
+const HOUR_MS = 3_600_000
+
+/** The local hour of `at`, `0` to `24`, with minutes as a fraction. */
+function localHourOf(at: number): number {
+  return getHours(at) + getMinutes(at) / 60
+}
 
 /** How an unprompted remark of hers ended. */
 export type InitiativeOutcome = 'answered' | 'ignored'
@@ -66,6 +94,18 @@ const memorySnapshotSchema = object({
   })),
   lastReflectionAt: optional(number()),
 })
+
+/** The shape of a stored {@link Routine}. */
+const habitSchema = object({ x: number(), y: number(), weight: number() })
+const routineSchema = object({ arrivals: habitSchema, departures: habitSchema })
+
+/** The shape of the stored opinions of one character. */
+const opinionsSchema = array(object({
+  subject: string(),
+  attitude: number(),
+  exposure: number(),
+  at: number(),
+}))
 
 /** The shape of the stored plans of one character. */
 const plansSchema = array(object({
@@ -205,6 +245,12 @@ export const useInitiativeStore = defineStore('initiative', () => {
   /** The user came back and she has not greeted them yet. Her speaking or the user's clears it. */
   let returned: ReturnedPresence | undefined
   const outcomeHandlers = new Set<(outcome: InitiativeOutcome) => void>()
+  /** How the last return compared with the usual arrival, for the greeting. */
+  let lastArrival: ArrivalTiming | undefined
+  /** When she last remarked on the late hour. */
+  let lastLateNightAt: number | undefined
+  /** When each memory last came back as a callback, by episode id. */
+  const offeredAt = new Map<string, number>()
   /** The characters configured at least once since the app started. */
   const sessionStarted = new Set<string>()
 
@@ -221,6 +267,10 @@ export const useInitiativeStore = defineStore('initiative', () => {
    * always keeps them.
    */
   const planSnapshots = useLocalStorage<Record<string, unknown>>('settings/initiative/plans', {})
+  /** When the user usually comes and goes, for each character. Only a card with `learnRoutine` reads or changes it. */
+  const routineSnapshots = useLocalStorage<Record<string, unknown>>('settings/initiative/routines', {})
+  /** What each character has come to feel about subjects. Only a card with `opinions` changes it. */
+  const opinionSnapshots = useLocalStorage<Record<string, unknown>>('settings/initiative/opinions', {})
 
   /**
    * How the active character card configures speaking up, with the module's own
@@ -297,16 +347,89 @@ export const useInitiativeStore = defineStore('initiative', () => {
     lastSeen.value = { ...lastSeen.value, [activeCharacterId.value]: at }
   }
 
+  /** When the user usually comes and goes, as `characterId` learned it. */
+  function routineOf(characterId?: string): Routine {
+    const stored = safeParse(routineSchema, routineSnapshots.value[characterId ?? activeCharacterId.value])
+    return stored.success ? stored.output : createRoutine()
+  }
+
   /**
-   * Records that the user came back after `awayMs`. A card with
-   * `greetOnReturn` can then greet them first. A gap under fifteen minutes
-   * is not an absence.
+   * Records that the user came back after `awayMs`. A gap under fifteen
+   * minutes is not an absence.
+   *
+   * - A card with `learnRoutine` learns from an absence of four hours or more:
+   *   the user left at `now - awayMs` and came back at `now`. It first
+   *   compares the arrival with the usual one, for the greeting.
+   * - A card with `greetOnReturn` can then greet them first.
    */
   function noteReturn(awayMs: number, now: number = Date.now()): void {
-    if (!cardSettings.value.greetOnReturn || !(awayMs >= RETURN_MIN_AWAY_MS))
+    if (!(awayMs >= RETURN_MIN_AWAY_MS))
       return
-    returned = { at: now, awayMs }
+
+    lastArrival = undefined
+    if (cardSettings.value.learnRoutine && awayMs >= ROUTINE_MIN_AWAY_MS) {
+      const routine = routineOf()
+      lastArrival = arrivalTiming(routine, localHourOf(now))
+      const learned = noteArrival(noteDeparture(routine, localHourOf(now - awayMs)), localHourOf(now))
+      routineSnapshots.value = { ...routineSnapshots.value, [activeCharacterId.value]: learned }
+    }
+
     markSeen(now)
+    if (cardSettings.value.greetOnReturn)
+      returned = { at: now, awayMs }
+  }
+
+  /**
+   * How the last return compared with the usual arrival, or `undefined` when
+   * the routine is not known well enough, or the user has not left and come back.
+   */
+  function arrivalOfReturn(): ArrivalTiming | undefined {
+    return lastArrival
+  }
+
+  /** What `characterId` has come to feel about subjects, as stored. */
+  function storedOpinionsOf(characterId: string): Opinion[] {
+    const stored = safeParse(opinionsSchema, opinionSnapshots.value[characterId])
+    return stored.success ? stored.output : []
+  }
+
+  /**
+   * Records that `characterId` felt `valence`, `-1` to `1`, while `subject`
+   * was being talked about. Without an id, the active character.
+   */
+  function noteFeeling(entry: { subject: string, valence: number, characterId?: string }, at: number = Date.now()): void {
+    const characterId = entry.characterId ?? activeCharacterId.value
+    opinionSnapshots.value = { ...opinionSnapshots.value, [characterId]: noteOpinionFeeling(storedOpinionsOf(characterId), entry.subject, entry.valence, at) }
+  }
+
+  /** The opinions that `characterId` holds, strongest first. Without an id, the active character's. */
+  function opinionsOf(characterId?: string): HeldOpinion[] {
+    return heldOpinions(storedOpinionsOf(characterId ?? activeCharacterId.value))
+  }
+
+  /**
+   * The older memories of `characterId` that `cue` brings back, most apt first.
+   * Without an id, the active character's.
+   *
+   * A memory that comes back is rehearsed, because the subject came up again.
+   * It then stays out of the callbacks for half an hour, so she does not bring
+   * the same memory back on each message.
+   */
+  function recallFor(cue: string, characterId?: string, now: number = Date.now()): CuedEpisode[] {
+    const memory = memoryOf(characterId)
+    const recalled = recallForCue(memory.episodes, cue, now)
+      .filter(entry => (offeredAt.get(entry.episode.id) ?? Number.NEGATIVE_INFINITY) <= now - CALLBACK_REOFFER_MS)
+
+    for (const { episode } of recalled) {
+      offeredAt.set(episode.id, now)
+      const index = memory.episodes.findIndex(held => held.id === episode.id)
+      if (index >= 0)
+        memory.episodes[index] = rehearse(memory.episodes[index]!, now)
+    }
+    if (recalled.length > 0 && (characterId === undefined || characterId === activeCharacterId.value))
+      keepMemory(now)
+
+    return recalled
   }
 
   /** The plans of `characterId`, or of the active character without an id. */
@@ -363,6 +486,8 @@ export const useInitiativeStore = defineStore('initiative', () => {
     awaitingAnswerSince = undefined
     unanswered = undefined
     returned = undefined
+    lastArrival = undefined
+    lastLateNightAt = undefined
     lastActivityAt = undefined
     activeCharacterId.value = characterId
     mind = mindOf(characterId)
@@ -547,7 +672,8 @@ export const useInitiativeStore = defineStore('initiative', () => {
     if (awaitingAnswerSince !== undefined && now - awaitingAnswerSince > ANSWER_WINDOW_MS)
       settleAnswer(false)
 
-    const { refractorySeconds, moodTempo, muse, spontaneous, followUp, greetOnReturn, anticipate, suggestActivities } = cardSettings.value
+    const { refractorySeconds, moodTempo, muse, spontaneous, followUp, greetOnReturn, anticipate, suggestActivities, learnRoutine } = cardSettings.value
+    const departure = learnRoutine ? departureTiming(routineOf(), localHourOf(now)) : undefined
     const plans = anticipate ? asInitiativePlans(plansOf(), now) : []
     const activities = suggestActivities ? activitySource?.() ?? [] : []
     const elapsedMs = lastPollAt === undefined ? 0 : now - lastPollAt
@@ -569,6 +695,7 @@ export const useInitiativeStore = defineStore('initiative', () => {
       ...(greetOnReturn && returned ? { returned } : {}),
       ...(plans.length > 0 ? { plans } : {}),
       ...(activities.length > 0 ? { activities, lastActivityAt } : {}),
+      ...(departure ? { lateness: { pastUsualMs: departure.pastHours * HOUR_MS, confidence: departure.confidence }, lastLateNightAt } : {}),
       ...(spontaneous ? { chance: { random, elapsedMs } } : {}),
     }, {
       ...(threshold !== undefined ? { threshold } : {}),
@@ -591,6 +718,11 @@ export const useInitiativeStore = defineStore('initiative', () => {
       case 'reunion':
         // The user can have opened the app and left. An unanswered greeting
         // is not a remark she was ignored on, so nothing waits on it.
+        unanswered = undefined
+        break
+      case 'late-night':
+        // The user can have gone to bed. Like a greeting, nothing waits on it.
+        lastLateNightAt = now
         unanswered = undefined
         break
       case 'topic':
@@ -801,6 +933,11 @@ export const useInitiativeStore = defineStore('initiative', () => {
     useActivitySource,
     onOutcome,
     noteReturn,
+    arrivalOfReturn,
+    routineOf,
+    noteFeeling,
+    opinionsOf,
+    recallFor,
     notePlan,
     plansOf,
     dropKeptMemory,

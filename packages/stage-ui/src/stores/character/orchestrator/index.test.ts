@@ -536,6 +536,43 @@ describe('store character-orchestrator', () => {
       store.dispose()
     })
 
+    it('tells the model the user came back earlier than usual', () => {
+      useCardInitiative({ enabled: true, greetOnReturn: true, learnRoutine: true })
+      const store = useCharacterOrchestratorStore(pinia)
+      store.initialize(leaderRuntime())
+      const initiative = useInitiativeStore(pinia)
+
+      const at = (day: number, hour: number) => new Date(2026, 0, day, hour).getTime()
+      for (let day = 2; day <= 7; day++)
+        initiative.noteReturn(at(day, 19) - at(day - 1, 23), at(day, 19))
+      initiative.noteReturn(at(8, 14) - at(7, 23), at(8, 14))
+      const decision = initiative.poll(at(8, 14) + 5000)
+
+      expect(decision).toMatchObject({ act: true, kind: 'reunion' })
+      const control = store.scheduledNotifies.at(-1)?.control
+      expect(control?.messageOverride?.replaceUserMessage).toContain('They came earlier than usual. They usually come around 19:')
+      store.dispose()
+    })
+
+    it('asks the model to remark on the late hour', () => {
+      useCardInitiative({ enabled: true, learnRoutine: true })
+      const store = useCharacterOrchestratorStore(pinia)
+      store.initialize(leaderRuntime())
+      const initiative = useInitiativeStore(pinia)
+
+      const at = (day: number, hour: number) => new Date(2026, 0, day, hour).getTime()
+      for (let day = 2; day <= 7; day++)
+        initiative.noteReturn(at(day, 19) - at(day - 1, 23), at(day, 19))
+      initiative.noteInteraction(at(8, 0) - 5 * 60_000)
+      const decision = initiative.poll(at(8, 0))
+
+      expect(decision).toMatchObject({ act: true, kind: 'late-night' })
+      const control = store.scheduledNotifies.at(-1)?.control
+      expect(control?.messageOverride?.replaceUserMessage).toContain('past the time the user usually leaves for the night.')
+      expect(control?.messageOverride?.appendSystemInstructions?.[0]).toContain('Do not order them to sleep.')
+      store.dispose()
+    })
+
     it('asks the model how a plan of the user went', () => {
       useCardInitiative({ enabled: true, anticipate: true })
       const store = useCharacterOrchestratorStore(pinia)

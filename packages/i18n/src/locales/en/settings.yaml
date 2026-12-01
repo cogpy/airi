@@ -1122,6 +1122,28 @@ pages:
         description: >-
           After a long lull, the character can invite you to a co-play game.
           Applies only to a card that has co-play turned on.
+      learn-routine:
+        label: Learn your routine
+        description: >-
+          The character learns when you usually come and go, on this device.
+          She notices when you are early or late, and she can remark on the hour
+          when it is about the time you usually leave.
+      callbacks:
+        label: Bring back old memories
+        description: >-
+          When your message has words in common with an older memory, the
+          character can bring that memory up in her reply.
+      opinions:
+        label: Form opinions
+        description: >-
+          The character forms likes and dislikes about subjects from how she
+          felt when they came up. The opinions stay on this device. Needs "Name
+          the subject of each message".
+      empathy:
+        label: Pick up your mood
+        description: >-
+          The character reads the mood of your messages, and her own mood
+          follows a little. Uses one model call for each of your messages.
     gaming-coplay:
       title: Co-play
       description: Play turn-based games with your character

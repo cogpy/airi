@@ -8,13 +8,13 @@ AiriCog provides a suite of building blocks for symbolic, probabilistic, and att
 
 | Module | Description |
 |---|---|
-| **Affect** | Mood that carries between turns and settles back to temperament |
+| **Affect** | Mood that carries between turns and settles back to temperament, and opinions that form and stay |
 | **AtomSpace** | Hypergraph-based knowledge representation (Nodes + Links) |
 | **Co-play** | Turn-based games with a partner: rules contract, turn-enforcing session, tic-tac-toe |
 | **ECAN** | Economic Attention Networks for cognitive resource allocation |
 | **PLN** | Probabilistic Logic Networks for uncertain reasoning |
 | **Initiative** | Turn-taking: when to take the floor during a lull or a return, when to give it back, and when to stop answering another agent |
-| **Memory** | What an experience was worth, how firmly it is still held, what resurfaces, the insights drawn from it (reflection), and what is coming up (anticipation) |
+| **Memory** | What an experience was worth, how firmly it is still held, what resurfaces, the insights drawn from it (reflection), what is coming up (anticipation), when the other party comes and goes (routine), and what a remark brings back (cued recall) |
 | **Orchestration** | Multi-agent coordination and shared knowledge base |
 | **Ontogenesis** | Self-generating, evolving cognitive kernels |
 
@@ -318,6 +318,12 @@ if (decision.act && decision.kind === 'reunion')
   console.info('away for', decision.awayMs)
 ```
 
+`lateness` enables a fourth act, `kind: 'late-night'`: it is about the hour
+the other party usually leaves, or later, and she remarks on it in a lull.
+Its urge grows from `lateNightLeadMs` before the usual hour, and it stops
+`lateNightSpanMs` after it, where the next day begins. See
+[Routine](#routine-when-the-other-party-comes-and-goes).
+
 The caller clears `returned` when she speaks or when the other party does,
 drops a plan after she asks about it, and sets `lastActivityAt` after a
 suggestion. `activityWeight` is below `musingWeight` by default, so she first
@@ -544,6 +550,63 @@ after it starts. Then it starts at 1 and decays as `exp(-t / askWindowMs)`.
 `createAnticipation` refuses a time that is not ahead, is not finite, or is
 further out than `maxHorizonHours`.
 
+#### Routine (when the other party comes and goes)
+
+Anticipation of the other party, not only of their plans. Each habit is a
+circular mean on the 24-hour clock with forgetting, so 23:30 and 00:30 average
+to midnight, and a changed routine takes over within a few days.
+
+```ts
+import { decideInitiative } from '@proj-airi/cognitive-airicog/initiative'
+import { arrivalTiming, createRoutine, departureTiming, noteArrival, noteDeparture } from '@proj-airi/cognitive-airicog/memory'
+
+let routine = createRoutine()
+for (const hour of [19, 19.5, 19, 18.5, 19, 19])
+  routine = noteArrival(routine, hour)
+for (const hour of [23, 23.5, 23, 23, 22.5, 23])
+  routine = noteDeparture(routine, hour)
+
+console.info(arrivalTiming(routine, 15)?.kind) // 'early'
+
+const now = Date.now()
+const late = departureTiming(routine, 0.5)
+const decision = decideInitiative({
+  now,
+  lastInteractionAt: now - 120_000,
+  candidates: [],
+  ...(late ? { lateness: { pastUsualMs: late.pastHours * 3_600_000, confidence: late.confidence } } : {}),
+})
+
+if (decision.act && decision.kind === 'late-night')
+  console.info('past the usual hour by', decision.pastUsualMs)
+```
+
+The caller gives local hours, `0` to `24`. `minConfidence` keeps a habit
+silent until the observations are consistent and numerous enough.
+
+#### Cued recall (what a remark brings back)
+
+`recall` ranks memories by how firmly they are held. `recallForCue` ranks the
+older ones that a remark brings back, by shared terms times strength:
+
+```ts
+import { recallForCue } from '@proj-airi/cognitive-airicog/memory'
+
+const now = Date.now()
+const recalled = recallForCue(
+  [{ id: 'e1', atomId: 'my cat learned to open doors', at: now - 86_400_000, salience: 0.8 }],
+  'my cat is asleep on the sofa',
+  now,
+)
+
+console.info(recalled.map(entry => entry.episode.atomId))
+```
+
+Terms are words of three or more letters for spaced scripts, and character
+pairs for Chinese, Japanese, and Korean. It is a heuristic: it finds the same
+words, not the same meaning. Memories younger than `minAgeMs` are the current
+thread and do not come back.
+
 ### Affect (mood between turns)
 
 `Emotion` is a display label picked per message, and an episode's `valence` is
@@ -575,6 +638,24 @@ applying, so events arriving minutes apart do not compound as if simultaneous.
 `moodDescriptor` names the circumplex quadrant, with a dead zone around the
 centre — most of the time the honest answer is that nothing shows, and a display
 layer that switches expression on every small drift looks twitchy.
+
+#### Opinions (how she feels about a subject)
+
+Mood settles back within minutes. An opinion forms from the feelings she had
+each time a subject came up, and it stays:
+
+```ts
+import { heldOpinions, noteFeeling } from '@proj-airi/cognitive-airicog/affect'
+
+let opinions = noteFeeling([], 'minecraft', 0.8, Date.now())
+opinions = noteFeeling(opinions, 'minecraft', 0.9, Date.now())
+opinions = noteFeeling(opinions, 'minecraft', 0.7, Date.now())
+
+console.info(heldOpinions(opinions)) // [{ subject: 'minecraft', attitude: ~0.5, confidence: ~0.63 }]
+```
+
+Each feeling moves the attitude `learningRate` of the way toward it, so one
+bad talk does not undo many good ones. A subject met once has no opinion.
 
 ### Multi-agent orchestration
 

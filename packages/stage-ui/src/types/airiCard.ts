@@ -190,6 +190,28 @@ export interface AiriExtension {
        * as a co-play game. Only applies while something is available.
        */
       suggestActivities?: boolean
+      /**
+       * When on, she learns when the user usually comes and goes, on this
+       * device. She can then notice an early or a late return, and remark on
+       * the hour when it is about the time the user usually leaves.
+       */
+      learnRoutine?: boolean
+      /**
+       * When on, a user message can bring back an older memory that shares
+       * its words, and she can bring it up in her reply.
+       */
+      callbacks?: boolean
+      /**
+       * When on, she forms likes and dislikes about subjects from how she
+       * felt when they came up, kept on this device. Needs `nameTopics`, so
+       * that a subject that comes up again has the same name.
+       */
+      opinions?: boolean
+      /**
+       * When on, she reads the mood of each user message, and her own mood
+       * follows a little. Costs one model call for each user message.
+       */
+      empathy?: boolean
     }
 
     /** Prompt text that this card gives in place of the built-in text. */

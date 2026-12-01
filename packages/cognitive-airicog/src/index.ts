@@ -31,6 +31,15 @@ export {
   type MoodDescriptor,
   moodDescriptor,
 } from './affect/mood'
+export {
+  createDefaultOpinionConfig,
+  type HeldOpinion,
+  heldOpinions,
+  noteFeeling,
+  type Opinion,
+  opinionConfidence,
+  type OpinionConfig,
+} from './affect/opinion'
 
 export {
   AtomSpace,
@@ -128,6 +137,7 @@ export {
   type InitiativePlan,
   type InitiativeState,
   initiativeTempo,
+  type Lateness,
   mergeCandidates,
   type RaisedTopic,
   type ReturnedPresence,
@@ -155,6 +165,14 @@ export {
   shouldRetainAnticipation,
 } from './memory/anticipation'
 export {
+  createDefaultCueConfig,
+  type CueConfig,
+  type CuedEpisode,
+  cueRelevance,
+  cueTerms,
+  recallForCue,
+} from './memory/cue'
+export {
   asInitiativeCandidates,
   createDefaultMemoryConfig,
   encodingStrength,
@@ -176,6 +194,22 @@ export {
   reflectionPrompt,
   type ReflectionState,
 } from './memory/reflection'
+export {
+  arrivalTiming,
+  type ArrivalTiming,
+  createDefaultRoutineConfig,
+  createRoutine,
+  departureTiming,
+  type DepartureTiming,
+  type Habit,
+  habitOf,
+  type HabitStat,
+  hourDifference,
+  noteArrival,
+  noteDeparture,
+  type Routine,
+  type RoutineConfig,
+} from './memory/routine'
 
 // Ontogenesis - Self-Generating Kernels
 export {

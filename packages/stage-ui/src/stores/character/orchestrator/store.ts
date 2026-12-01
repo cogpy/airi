@@ -1,4 +1,5 @@
 import type { InitiativeDecision } from '@proj-airi/cognitive-airicog/initiative'
+import type { ArrivalTiming } from '@proj-airi/cognitive-airicog/memory'
 import type { SparkNotifyResponseControl } from '@proj-airi/core-agent/agents/spark-notify'
 import type { WebSocketBaseEvent, WebSocketEventOf, WebSocketEvents } from '@proj-airi/server-sdk'
 import type { SyncedPiniaRuntime } from 'pinia-plugin-synced'
@@ -6,7 +7,7 @@ import type { SyncedPiniaRuntime } from 'pinia-plugin-synced'
 import type { AiriInitiativeSettings } from '../../modules/initiative'
 
 import { createSparkNotifyAgent, createSparkNotifyReactionPlugin } from '@proj-airi/core-agent/agents/spark-notify'
-import { formatDistance } from 'date-fns'
+import { format, formatDistance } from 'date-fns'
 import { defineStore, storeToRefs } from 'pinia'
 import { onScopeDispose, ref, watch } from 'vue'
 
@@ -188,9 +189,12 @@ function followUpTurn(decision: Extract<ActedInitiative, { kind: 'follow-up' }>,
  * being away, and she greets them first. `held` is the subject she holds most
  * firmly, with whose words it is, for her to pick up or leave.
  */
-function reunionTurn(decision: Extract<ActedInitiative, { kind: 'reunion' }>, now: number, held?: { topic: string, origin: 'user' | 'reflection' }): { notify: WebSocketEventOf<'spark:notify'>, control: SparkNotifyResponseControl } {
+function reunionTurn(decision: Extract<ActedInitiative, { kind: 'reunion' }>, now: number, held?: { topic: string, origin: 'user' | 'reflection' }, arrival?: ArrivalTiming): { notify: WebSocketEventOf<'spark:notify'>, control: SparkNotifyResponseControl } {
   // For example "about 3 hours" or "2 days".
   const away = formatDistance(0, decision.awayMs)
+  const timing = arrival === undefined || arrival.kind === 'usual'
+    ? []
+    : [`They came ${arrival.kind === 'early' ? 'earlier' : 'later'} than usual. They usually come around ${clockOf(arrival.usualHour)}.`]
   const pickUp = held === undefined
     ? []
     : [held.origin === 'reflection'
@@ -205,12 +209,52 @@ function reunionTurn(decision: Extract<ActedInitiative, { kind: 'reunion' }>, no
     ),
     control: lullControl([
       `(No new message. The user has just come back after ${away} away.)`,
+      ...timing,
       'Speak first, to the user. Greet them in your own way.',
       ...pickUp,
     ], [
       `The user has just come back after ${away} away, and you decided to speak first.`,
+      ...timing,
       'Greet them in one or two short sentences, in your own voice. Let how long they were away show in how you greet them.',
       ...pickUp,
+    ]),
+  }
+}
+
+/**
+ * A local hour of the day, `0` to `24`, as a clock time.
+ *
+ * @example
+ * clockOf(19.5)
+ * // => '19:30'
+ */
+function clockOf(hour: number): string {
+  const minutes = Math.round(hour * 60) % (24 * 60)
+  return format(new Date(2000, 0, 1, Math.floor(minutes / 60), minutes % 60), 'HH:mm')
+}
+
+/**
+ * The notification and the request for a late-night remark: it is about the
+ * hour the user usually leaves, or later. She remarks on it in her own way.
+ */
+function lateNightTurn(decision: Extract<ActedInitiative, { kind: 'late-night' }>, now: number): { notify: WebSocketEventOf<'spark:notify'>, control: SparkNotifyResponseControl } {
+  const hour = decision.pastUsualMs >= 15 * 60_000
+    ? `It is about ${formatDistance(0, decision.pastUsualMs)} past the time the user usually leaves for the night.`
+    : 'It is about the time the user usually leaves for the night.'
+  return {
+    notify: lullNotify(
+      now,
+      'It is getting late for the user.',
+      hour,
+      { pastUsualMs: decision.pastUsualMs, urge: decision.urge, confidence: decision.confidence },
+    ),
+    control: lullControl([
+      '(No new message. The conversation has been quiet for a while.)',
+      hour,
+      'Speak first, to the user, about the late hour, in your own way.',
+    ], [
+      `The conversation has gone quiet, and you decided to speak first. ${hour}`,
+      'Remark on the hour in one short sentence, in your own voice. You can tease them for staying up, or wish them a good night. Do not order them to sleep.',
     ]),
   }
 }
@@ -576,7 +620,10 @@ export const useCharacterOrchestratorStore = defineStore('character-orchestrator
             enqueue(followUpTurn(decision, now))
             break
           case 'reunion':
-            enqueue(reunionTurn(decision, now, decision.topicAtomId === undefined ? undefined : { topic: decision.topicAtomId, origin: originOf(decision.topicAtomId) }))
+            enqueue(reunionTurn(decision, now, decision.topicAtomId === undefined ? undefined : { topic: decision.topicAtomId, origin: originOf(decision.topicAtomId) }, initiativeStore.arrivalOfReturn()))
+            break
+          case 'late-night':
+            enqueue(lateNightTurn(decision, now))
             break
           case 'check-in':
             enqueue(checkInTurn(decision, now))

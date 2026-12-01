@@ -8,13 +8,14 @@ import { nanoid } from 'nanoid'
 import { defineStore, storeToRefs } from 'pinia'
 import { computed, ref, shallowRef, watch } from 'vue'
 
-import { characterTurnPrompt, createGameMoveTool, findCoplayGame, gameContextMessage, rejectionText } from '../libs/coplay'
+import { characterTurnPrompt, createGameMoveTool, findCoplayGame, gameContextMessage, listCoplayGames, rejectionText } from '../libs/coplay'
 import { useChatStore } from './chat'
 import { useChatContextStore } from './chat/context-store'
 import { useChatSessionStore } from './chat/session-store'
 import { useModsServerChannelStore } from './mods/api/channel-server'
 import { useAiriCardStore } from './modules/airi-card'
 import { useConsciousnessStore } from './modules/consciousness'
+import { useInitiativeStore } from './modules/initiative'
 import { useParticipantsStore } from './participants'
 
 type GameSessionEventData = WebSocketEventOf<'output:game:session'>['data']
@@ -153,6 +154,11 @@ export const useCoplayStore = defineStore('coplay', () => {
   let requestedPly = -1
 
   const isPlaying = computed(() => status.value === 'playing')
+
+  // A card with `initiative.suggestActivities` can invite the user to a game
+  // during a long lull. Nothing is on offer while a game is played, or while
+  // the card leaves co-play off.
+  useInitiativeStore().useActivitySource(() => enabled.value && !isPlaying.value ? listCoplayGames().map(game => game.name) : [])
 
   function selfId() {
     return participantsStore.stageParticipantId

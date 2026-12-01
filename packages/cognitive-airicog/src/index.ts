@@ -125,10 +125,12 @@ export {
   type InitiativeConfig,
   type InitiativeDecision,
   type InitiativeHold,
+  type InitiativePlan,
   type InitiativeState,
   initiativeTempo,
   mergeCandidates,
   type RaisedTopic,
+  type ReturnedPresence,
   type UnansweredInitiative,
 } from './initiative/initiative'
 
@@ -142,7 +144,16 @@ export {
   type YieldState,
 } from './initiative/yielding'
 
-// Memory - What is still held, and what resurfaces
+// Memory - What is still held, what resurfaces, and what is coming up
+export {
+  type Anticipation,
+  type AnticipationConfig,
+  anticipationSalience,
+  asInitiativePlans,
+  createAnticipation,
+  createDefaultAnticipationConfig,
+  shouldRetainAnticipation,
+} from './memory/anticipation'
 export {
   asInitiativeCandidates,
   createDefaultMemoryConfig,

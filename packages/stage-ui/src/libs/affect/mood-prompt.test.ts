@@ -6,6 +6,7 @@ import {
   describeMoodForPrompt,
   emotionToAffectiveEvent,
   INTERRUPTED_AFFECT,
+  socialEventToAffectiveEvent,
 } from './mood-prompt'
 
 const NOW = 1_000_000
@@ -191,5 +192,31 @@ describe('createMoodTracker', () => {
     tracker.reset()
 
     expect(tracker.promptLine()).toBeUndefined()
+  })
+})
+
+describe('socialEventToAffectiveEvent', () => {
+  it('lifts her mood when she is answered', () => {
+    const tracker = createMoodTracker({ now: () => NOW })
+    const before = tracker.current()
+
+    tracker.noteEvent(socialEventToAffectiveEvent('answered'))
+
+    expect(tracker.current().valence).toBeGreaterThan(before.valence)
+    expect(tracker.current().arousal).toBeGreaterThan(before.arousal)
+  })
+
+  it('lowers and flattens her mood when nobody answers', () => {
+    const tracker = createMoodTracker({ now: () => NOW })
+    const before = tracker.current()
+
+    tracker.noteEvent(socialEventToAffectiveEvent('ignored'))
+
+    expect(tracker.current().valence).toBeLessThan(before.valence)
+    expect(tracker.current().arousal).toBeLessThan(before.arousal)
+  })
+
+  it('uses the pull of being talked over for an interruption', () => {
+    expect(socialEventToAffectiveEvent('interrupted')).toBe(INTERRUPTED_AFFECT)
   })
 })

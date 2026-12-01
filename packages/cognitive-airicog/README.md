@@ -13,8 +13,8 @@ AiriCog provides a suite of building blocks for symbolic, probabilistic, and att
 | **Co-play** | Turn-based games with a partner: rules contract, turn-enforcing session, tic-tac-toe |
 | **ECAN** | Economic Attention Networks for cognitive resource allocation |
 | **PLN** | Probabilistic Logic Networks for uncertain reasoning |
-| **Initiative** | Turn-taking: when to take the floor during a lull, when to give it back, and when to stop answering another agent |
-| **Memory** | What an experience was worth, how firmly it is still held, what resurfaces, and the insights drawn from it (reflection) |
+| **Initiative** | Turn-taking: when to take the floor during a lull or a return, when to give it back, and when to stop answering another agent |
+| **Memory** | What an experience was worth, how firmly it is still held, what resurfaces, the insights drawn from it (reflection), and what is coming up (anticipation) |
 | **Orchestration** | Multi-agent coordination and shared knowledge base |
 | **Ontogenesis** | Self-generating, evolving cognitive kernels |
 
@@ -293,6 +293,36 @@ is `meanWaitAtThresholdMs`, and the rate scales with
 never speaks, so a silence that has barely begun cannot fire by luck. The
 draw comes from the caller, so a test stays deterministic.
 
+#### Returns, plans, and things to do
+
+Three more inputs give her reasons to speak that are not about the silence alone:
+
+| Input | Effect |
+| --- | --- |
+| `returned` | The other party came back after `awayMs`. She greets them first (`kind: 'reunion'`). The urge grows with the absence and fades within `reunionWindowMs` of the return. |
+| `plans` | Plans of the other party that are over. During a lull, she asks how one went (`kind: 'check-in'`). See [Anticipation](#anticipation-what-is-coming-up). |
+| `activities` | Names of things she can suggest doing together. After a long lull she suggests the first one (`kind: 'activity'`). |
+
+```ts
+import { decideInitiative } from '@proj-airi/cognitive-airicog/initiative'
+
+const now = Date.now()
+const decision = decideInitiative({
+  now,
+  lastInteractionAt: now - 3 * 3_600_000,
+  candidates: [],
+  returned: { at: now, awayMs: 3 * 3_600_000 },
+})
+
+if (decision.act && decision.kind === 'reunion')
+  console.info('away for', decision.awayMs)
+```
+
+The caller clears `returned` when she speaks or when the other party does,
+drops a plan after she asks about it, and sets `lastActivityAt` after a
+suggestion. `activityWeight` is below `musingWeight` by default, so she first
+talks and then suggests something to do.
+
 ### Yielding (giving the floor back)
 
 Turn-taking has two halves. `decideInitiative` takes the floor; `decideYield`
@@ -479,6 +509,40 @@ enough (`maxPending`, Echo's interval of ten), and never sooner than
 experiences count, so an insight never feeds the next reflection. Insights
 encode at `insightSalience`, above an ordinary remark, so they outlast what
 they were drawn from.
+
+#### Anticipation (what is coming up)
+
+Episodic memory looks back. Anticipation looks forward: the other party says
+something is coming up, and she asks about it afterwards.
+
+```ts
+import { decideInitiative } from '@proj-airi/cognitive-airicog/initiative'
+import { asInitiativePlans, createAnticipation, shouldRetainAnticipation } from '@proj-airi/cognitive-airicog/memory'
+
+const notedAt = Date.now()
+// A caller extracts the plan and its time from a remark, for example with a model call.
+const interview = createAnticipation({ id: 'plan-1', what: 'job interview', hoursFromNow: 20 }, notedAt)
+const anticipations = interview ? [interview] : []
+
+const later = notedAt + 22 * 3_600_000
+const decision = decideInitiative({
+  now: later,
+  lastInteractionAt: later - 600_000,
+  candidates: [],
+  plans: asInitiativePlans(anticipations, later),
+})
+
+if (decision.act && decision.kind === 'check-in')
+  console.info('ask about', decision.what)
+
+const kept = anticipations.filter(anticipation => shouldRetainAnticipation(anticipation, later))
+console.info(kept.length)
+```
+
+The aptness of asking is zero until the plan is over, which is `graceMs`
+after it starts. Then it starts at 1 and decays as `exp(-t / askWindowMs)`.
+`createAnticipation` refuses a time that is not ahead, is not finite, or is
+further out than `maxHorizonHours`.
 
 ### Affect (mood between turns)
 

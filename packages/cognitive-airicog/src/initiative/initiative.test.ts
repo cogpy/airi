@@ -328,3 +328,104 @@ describe('decideInitiative chance mode', () => {
       .toMatchObject({ act: false, reason: 'refractory' })
   })
 })
+
+describe('decideInitiative reunion', () => {
+  const returnedState = (overrides: Partial<InitiativeState> = {}) => stateWith({
+    candidates: [],
+    lastInteractionAt: NOW - 3 * 3_600_000,
+    returned: { at: NOW, awayMs: 3 * 3_600_000 },
+    ...overrides,
+  })
+
+  it('greets right after a long absence', () => {
+    const decision = decideInitiative(returnedState())
+
+    expect(decision).toMatchObject({ act: true, kind: 'reunion', awayMs: 3 * 3_600_000, freshness: 1 })
+  })
+
+  it('offers the subject she holds most firmly', () => {
+    const decision = decideInitiative(returnedState({
+      // No lull pressure, so a topic act cannot outbid the greeting.
+      lastInteractionAt: NOW,
+      candidates: [{ atomId: 'atom_faint', salience: 0.2 }, { atomId: 'atom_firm', salience: 0.8 }],
+    }))
+
+    expect(decision).toMatchObject({ act: true, kind: 'reunion', topicAtomId: 'atom_firm' })
+  })
+
+  it('does not greet after a short absence', () => {
+    const decision = decideInitiative(returnedState({ returned: { at: NOW, awayMs: 60_000 } }))
+
+    expect(decision).toMatchObject({ act: false, reason: 'below-threshold' })
+  })
+
+  it('lets the moment pass when the return is no longer fresh', () => {
+    const decision = decideInitiative(returnedState({ returned: { at: NOW - 5 * 60_000, awayMs: 3 * 3_600_000 } }))
+
+    expect(decision).toMatchObject({ act: false, reason: 'below-threshold' })
+  })
+
+  it('treats a non-finite absence as none', () => {
+    const decision = decideInitiative(returnedState({ returned: { at: NOW, awayMs: Number.NaN } }))
+
+    expect(decision.act).toBe(false)
+  })
+})
+
+describe('decideInitiative check-in', () => {
+  it('asks about a plan that is over, during a lull', () => {
+    const decision = decideInitiative(stateWith({
+      candidates: [],
+      plans: [{ id: 'plan-1', what: 'job interview', salience: 0.9 }],
+    }))
+
+    expect(decision).toMatchObject({ act: true, kind: 'check-in', planId: 'plan-1', what: 'job interview' })
+  })
+
+  it('does not ask while the conversation is live', () => {
+    const decision = decideInitiative(stateWith({
+      candidates: [],
+      lastInteractionAt: NOW - 1000,
+      plans: [{ id: 'plan-1', what: 'job interview', salience: 1 }],
+    }))
+
+    expect(decision.act).toBe(false)
+  })
+
+  it('asks about the most apt plan', () => {
+    const decision = decideInitiative(stateWith({
+      candidates: [],
+      plans: [{ id: 'stale', what: 'dentist', salience: 0.3 }, { id: 'fresh', what: 'exam', salience: 0.9 }],
+    }))
+
+    expect(decision).toMatchObject({ act: true, kind: 'check-in', planId: 'fresh' })
+  })
+})
+
+describe('decideInitiative activity', () => {
+  it('suggests an activity after a long lull', () => {
+    const decision = decideInitiative(stateWith({ candidates: [], activities: ['Tic-tac-toe'] }))
+
+    expect(decision).toMatchObject({ act: true, kind: 'activity', activity: 'Tic-tac-toe' })
+  })
+
+  it('suggests nothing when no activity is available', () => {
+    const decision = decideInitiative(stateWith({ candidates: [], activities: [] }))
+
+    expect(decision).toMatchObject({ act: false, reason: 'no-candidates' })
+  })
+
+  it('does not suggest again straight after suggesting', () => {
+    const decision = decideInitiative(stateWith({ candidates: [], activities: ['Tic-tac-toe'], lastActivityAt: NOW - 60_000 }))
+
+    expect(decision.act).toBe(false)
+  })
+
+  it('muses first, and suggests an activity once the musing is spent', () => {
+    const fresh = decideInitiative(stateWith({ candidates: [], musing: true, activities: ['Tic-tac-toe'] }))
+    const afterMusing = decideInitiative(stateWith({ candidates: [], musing: true, lastMusingAt: NOW - 60_000, activities: ['Tic-tac-toe'] }))
+
+    expect(fresh).toMatchObject({ act: true, kind: 'musing' })
+    expect(afterMusing).toMatchObject({ act: true, kind: 'activity' })
+  })
+})

@@ -46,6 +46,29 @@ export interface UnansweredInitiative {
 }
 
 /**
+ * The other party came back after being away.
+ */
+export interface ReturnedPresence {
+  /** Epoch milliseconds at which they came back. */
+  at: number
+  /** How long they were away, in milliseconds. */
+  awayMs: number
+}
+
+/**
+ * Something the other party said was coming up, and that is over by now.
+ * Typically from `asInitiativePlans` of the memory module.
+ */
+export interface InitiativePlan {
+  /** Identifies the plan, so the caller can drop it after she asks. */
+  id: string
+  /** What was coming up, in a few words. */
+  what: string
+  /** How apt asking is now, `0` to `1`. Values outside are clamped. */
+  salience: number
+}
+
+/**
  * A draw for the chance mode of {@link decideInitiative}.
  *
  * Supplied by the caller, like the clock, so the decision stays pure: a test
@@ -90,6 +113,23 @@ export interface InitiativeState {
    * The caller clears it when someone answers. Her own reply finishing is not an answer.
    */
   unanswered?: UnansweredInitiative
+  /**
+   * The other party just came back. Enables a greeting. The caller clears it
+   * when she speaks or when the other party does.
+   */
+  returned?: ReturnedPresence
+  /**
+   * Plans of the other party that are over by now. Enables a check-in on how
+   * one went. The caller drops a plan after she asks.
+   */
+  plans?: readonly InitiativePlan[]
+  /**
+   * Things she can suggest doing together now, by name. Enables a suggestion
+   * when a lull runs long. Empty or omitted turns it off.
+   */
+  activities?: readonly string[]
+  /** When she last suggested an activity. Omit if never. */
+  lastActivityAt?: number
   /**
    * A draw for the chance mode. Omit for the threshold mode, where she speaks
    * as soon as the urge reaches the threshold.
@@ -171,6 +211,28 @@ export interface InitiativeConfig {
    */
   followUpScaleMs: number
   /**
+   * Absence at which the urge to greet a return reaches ~63% of its ceiling.
+   * A short absence gives a weak urge, so stepping out for a minute earns no greeting.
+   *
+   * @default 1800000
+   */
+  reunionScaleMs: number
+  /**
+   * Time after the return at which the urge to greet falls to ~37%. A
+   * greeting is apt only right after the return.
+   *
+   * @default 60000
+   */
+  reunionWindowMs: number
+  /**
+   * Ceiling of the urge to suggest an activity, `0` to `1`. Below the
+   * threshold, she never suggests one. Keep it under `musingWeight` and she
+   * first talks, then suggests something to do.
+   *
+   * @default 0.5
+   */
+  activityWeight: number
+  /**
    * Chance mode: mean wait for her to speak while the urge holds exactly at
    * the threshold. A higher urge shortens the wait, and a lower one lengthens it.
    *
@@ -197,7 +259,7 @@ export interface InitiativeConfig {
  * Why the character stayed quiet.
  *
  * - `refractory` — it spoke unprompted too recently.
- * - `no-candidates` — nothing was in focus to raise, and no musing or follow-up was possible.
+ * - `no-candidates` — nothing was in focus to raise, and no other kind of act was possible.
  * - `below-threshold` — something was available, but not pressing enough.
  * - `not-yet` — chance mode only: pressing enough, but this draw did not fire.
  */
@@ -243,6 +305,45 @@ export type InitiativeDecision
       waitedMs: number
       tempo: number
     }
+    | {
+      act: true
+      /** The other party came back, and she greets them first. */
+      kind: 'reunion'
+      /** The subject she holds most firmly, to pick up if she wants. Omitted when she holds none. */
+      topicAtomId?: string
+      urge: number
+      /** How long they were away. */
+      awayMs: number
+      /** How recent the return is, `1` at the return and falling after it. */
+      freshness: number
+      tempo: number
+    }
+    | {
+      act: true
+      /** A plan of the other party is over, and she asks how it went. */
+      kind: 'check-in'
+      topicAtomId?: undefined
+      /** The plan she asks about. */
+      planId: string
+      /** What the plan was, in a few words. */
+      what: string
+      urge: number
+      silencePressure: number
+      salience: number
+      tempo: number
+    }
+    | {
+      act: true
+      /** A long lull bored her, and she suggests something to do together. */
+      kind: 'activity'
+      topicAtomId?: undefined
+      /** The activity she suggests, by name. */
+      activity: string
+      urge: number
+      boredom: number
+      novelty: number
+      tempo: number
+    }
 
 type InitiativeAct = Extract<InitiativeDecision, { act: true }>
 
@@ -258,6 +359,9 @@ export function createDefaultInitiativeConfig(): InitiativeConfig {
     musingWeight: 0.6,
     followUpDelayMs: 30_000,
     followUpScaleMs: 30_000,
+    reunionScaleMs: 1_800_000,
+    reunionWindowMs: 60_000,
+    activityWeight: 0.5,
     meanWaitAtThresholdMs: 20_000,
     hazardExponent: 2,
     hazardFloor: 0.5,
@@ -308,6 +412,16 @@ function noveltyOf(atomId: string, state: InitiativeState, config: InitiativeCon
   return saturate(state.now - lastRaisedAt, config.noveltyRecoveryMs)
 }
 
+/** The candidate with the highest salience, or `undefined` when there is none. */
+function firmestCandidate(candidates: readonly InitiativeCandidate[]): string | undefined {
+  let best: InitiativeCandidate | undefined
+  for (const candidate of candidates) {
+    if (best === undefined || clampUnit(candidate.salience) > clampUnit(best.salience))
+      best = candidate
+  }
+  return best?.atomId
+}
+
 /**
  * Her tempo from arousal: how fast a silence presses on her.
  *
@@ -329,6 +443,10 @@ export function initiativeTempo(arousal: number | undefined, config: Partial<Ini
  * - musing: boredom × `musingWeight` × novelty of musing.
  * - follow-up: pressure after the unanswered wait. The remark itself is the
  *   subject, so it needs no salience term.
+ * - reunion: length of the absence × freshness of the return. It does not
+ *   read the silence, because an absence is a silence by definition.
+ * - check-in: silence pressure × how apt asking about the plan is.
+ * - activity: boredom × `activityWeight` × novelty of suggesting one.
  */
 function bestAct(state: InitiativeState, config: InitiativeConfig, tempo: number): InitiativeAct | undefined {
   const silenceMs = Math.max(0, state.now - state.lastInteractionAt) * tempo
@@ -361,6 +479,27 @@ function bestAct(state: InitiativeState, config: InitiativeConfig, tempo: number
     consider({ act: true, kind: 'follow-up', ...(unanswered.atomId !== undefined ? { topicAtomId: unanswered.atomId } : {}), urge, waitedMs, tempo })
   }
 
+  const returned = state.returned
+  if (returned) {
+    const awayMs = Number.isFinite(returned.awayMs) ? Math.max(0, returned.awayMs) : 0
+    const sinceReturnMs = Math.max(0, state.now - returned.at)
+    const freshness = config.reunionWindowMs <= 0 ? (sinceReturnMs === 0 ? 1 : 0) : Math.exp(-sinceReturnMs / config.reunionWindowMs)
+    const held = firmestCandidate(state.candidates)
+    consider({ act: true, kind: 'reunion', ...(held !== undefined ? { topicAtomId: held } : {}), urge: saturate(awayMs, config.reunionScaleMs) * freshness, awayMs, freshness, tempo })
+  }
+
+  for (const plan of state.plans ?? []) {
+    const salience = clampUnit(plan.salience)
+    consider({ act: true, kind: 'check-in', planId: plan.id, what: plan.what, urge: silencePressure * salience, silencePressure, salience, tempo })
+  }
+
+  const activity = state.activities?.[0]
+  if (activity !== undefined) {
+    const boredom = saturate(silenceMs, config.boredomScaleMs)
+    const novelty = state.lastActivityAt === undefined ? 1 : saturate(state.now - state.lastActivityAt, config.noveltyRecoveryMs)
+    consider({ act: true, kind: 'activity', activity, urge: boredom * clampUnit(config.activityWeight) * novelty, boredom, novelty, tempo })
+  }
+
   return best
 }
 
@@ -387,7 +526,7 @@ function fires(urge: number, chance: InitiativeChance, config: InitiativeConfig)
 /**
  * Decides whether to speak unprompted, and on what.
  *
- * Three kinds of act compete, and the most urgent one wins:
+ * Six kinds of act compete, and the most urgent one wins:
  * - `topic` picks up a subject that came up earlier. Its urge is the product
  *   of how long the silence has run, how much attention the subject holds,
  *   and how fresh it is. A product rather than a sum, because each term is a
@@ -395,6 +534,9 @@ function fires(urge: number, chance: InitiativeChance, config: InitiativeConfig)
  *   has barely started should each on its own keep her quiet.
  * - `musing` brings up a subject of her own choosing after a long lull. Only with `musing: true`.
  * - `follow-up` follows up her own unanswered remark, once.
+ * - `reunion` greets the other party right after they come back. Only with `returned`.
+ * - `check-in` asks how a plan of the other party went. Only with `plans`.
+ * - `activity` suggests something to do together after a long lull. Only with `activities`.
  *
  * Arousal scales how fast every silence presses on her. Without a `chance`
  * draw, she speaks when the urge reaches the threshold. With one, the urge

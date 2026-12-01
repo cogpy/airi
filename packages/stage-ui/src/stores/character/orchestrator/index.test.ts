@@ -514,6 +514,64 @@ describe('store character-orchestrator', () => {
       store.dispose()
     })
 
+    it('asks the model to greet the user who has just come back', () => {
+      useCardInitiative({ enabled: true, greetOnReturn: true })
+      const store = useCharacterOrchestratorStore(pinia)
+      store.initialize(leaderRuntime())
+      const initiative = useInitiativeStore(pinia)
+
+      const at = Date.now()
+      initiative.recordEpisode({ topic: 'my cat learned to open doors', salience: 0.9 }, at)
+      initiative.noteInteraction(at)
+      initiative.noteReturn(3 * 3_600_000, at)
+      const decision = initiative.poll(at + 5000)
+
+      expect(decision).toMatchObject({ act: true, kind: 'reunion' })
+      const control = store.scheduledNotifies.at(-1)?.control
+      expect(control?.forceTextResponse).toBe(true)
+      expect(control?.messageOverride?.replaceUserMessage).toContain('The user has just come back after about 3 hours away.')
+      expect(control?.messageOverride?.replaceUserMessage).toContain('Greet them in your own way.')
+      // What she remembers is offered as the user's words, for her to pick up or leave.
+      expect(control?.messageOverride?.replaceUserMessage).toContain('These are the user\'s words, not yours: "my cat learned to open doors"')
+      store.dispose()
+    })
+
+    it('asks the model how a plan of the user went', () => {
+      useCardInitiative({ enabled: true, anticipate: true })
+      const store = useCharacterOrchestratorStore(pinia)
+      store.initialize(leaderRuntime())
+      const initiative = useInitiativeStore(pinia)
+
+      const at = Date.now()
+      initiative.notePlan({ what: 'job interview', hoursFromNow: 1 }, at)
+      initiative.noteInteraction(at + 3 * 3_600_000)
+      const decision = initiative.poll(at + 3 * 3_600_000 + 10 * 60_000)
+
+      expect(decision).toMatchObject({ act: true, kind: 'check-in' })
+      const control = store.scheduledNotifies.at(-1)?.control
+      expect(control?.messageOverride?.replaceUserMessage).toContain('the user told you this was coming up for them: "job interview"')
+      expect(control?.messageOverride?.replaceUserMessage).toContain('Ask how it went.')
+      store.dispose()
+    })
+
+    it('asks the model to invite the user to a game after a long lull', () => {
+      useCardInitiative({ enabled: true, suggestActivities: true })
+      const store = useCharacterOrchestratorStore(pinia)
+      store.initialize(leaderRuntime())
+      const initiative = useInitiativeStore(pinia)
+      initiative.useActivitySource(() => ['Tic-tac-toe'])
+
+      const at = Date.now()
+      initiative.noteInteraction(at)
+      const decision = initiative.poll(at + 10 * 60_000)
+
+      expect(decision).toMatchObject({ act: true, kind: 'activity' })
+      const control = store.scheduledNotifies.at(-1)?.control
+      expect(control?.messageOverride?.replaceUserMessage).toContain('Invite them to play "Tic-tac-toe" with you.')
+      expect(control?.messageOverride?.appendSystemInstructions?.[0]).toContain('Only invite. The user starts the game.')
+      store.dispose()
+    })
+
     it('follows the card when it is switched', async () => {
       const store = useCharacterOrchestratorStore(pinia)
       store.initialize(leaderRuntime())

@@ -5,6 +5,7 @@ import type { TraceSpan } from '@proj-airi/trace-kit'
 import type { Message } from '@xsai/shared-chat'
 import type { SyncedPiniaRuntime } from 'pinia-plugin-synced'
 
+import type { SocialEvent } from '../libs/affect/mood-prompt'
 import type { ChatHistoryItem, ChatToolReference } from '../types/chat'
 import type { ChatSessionTaskStatus, StoredVoiceInterruption } from '../types/chat-session'
 import type { ToolCallRerunPayload } from './tool-call-rerun'
@@ -30,9 +31,10 @@ import { getTraceSink, LOCAL_AGENT_ACTOR } from '../composables/use-trace'
 import { useChatVision } from '../composables/vision/use-chat-vision'
 import { useVisionInference } from '../composables/vision/use-vision-inference'
 import { parseActEmotion } from '../libs/affect/act-emotion'
-import { createMoodTracker } from '../libs/affect/mood-prompt'
+import { createMoodTracker, socialEventToAffectiveEvent } from '../libs/affect/mood-prompt'
 import { chatAssetIdFrom, inlineConversationAssets, storeChatAttachments } from '../libs/chat-assets'
 import { extractMessageText, isCloudSyncableMessage } from '../libs/chat-sync'
+import { parsePlanNote, planNotingConversation } from '../libs/initiative/plan-noting'
 import { heldInsights, insightsContextMessage, reflectionConversation } from '../libs/initiative/reflection'
 import { parseTopicName, topicNamingConversation } from '../libs/initiative/topic-naming'
 import { syncedRoles } from '../libs/pinia/synced-context'
@@ -293,6 +295,8 @@ export const useChatStore = defineStore('chat', () => {
   const initiativeStore = useInitiativeStore()
   // Her arousal sets her tempo when the card turns on `moodTempo`.
   initiativeStore.useMoodSource(() => moodTracker.current().arousal)
+  // An answer or a silence after she spoke up moves her mood when the card turns on `socialMood`.
+  initiativeStore.onOutcome(outcome => noteSocialEvent(outcome))
   const { activeProvider } = storeToRefs(consciousnessStore)
   const chatSession = useChatSessionStore()
   const chatStream = useChatStreamStore()
@@ -1234,6 +1238,30 @@ export const useChatStore = defineStore('chat', () => {
     return reply === undefined ? undefined : parseTopicName(reply)
   }
 
+  /**
+   * Asks the session character's model whether a remark mentions something
+   * coming up, and keeps it as a plan she asks about afterwards. Only reached
+   * for cards that opt into `initiative.anticipate`, since it is an extra
+   * model call per turn. The plan is dated from when the remark arrived.
+   */
+  async function notePlan(sessionId: string, remark: string) {
+    const at = Date.now()
+    const reply = await completeText(sessionId, planNotingConversation(remark, at))
+    const found = reply === undefined ? undefined : parsePlanNote(reply)
+    if (found)
+      initiativeStore.notePlan({ ...found, characterId: personaOf(sessionId) }, at)
+  }
+
+  /**
+   * Applies something that happened to her to her mood, for a card with
+   * `initiative.socialMood`. Without a session, the selected card decides.
+   */
+  function noteSocialEvent(event: SocialEvent, sessionId?: string) {
+    const card = cardStore.getCard(sessionId === undefined ? cardStore.activeCardId : personaOf(sessionId))
+    if (card?.extensions?.airi?.modules?.initiative?.socialMood)
+      moodTracker.noteEvent(socialEventToAffectiveEvent(event))
+  }
+
   /** Whether a reflection request is in flight; one at a time per renderer. */
   let reflecting = false
 
@@ -1293,6 +1321,8 @@ export const useChatStore = defineStore('chat', () => {
     const characterId = personaOf(sessionId)
     initiativeStore.noteUserTurn(Date.now(), characterId)
     const initiative = cardStore.getCard(characterId)?.extensions?.airi?.modules?.initiative
+    if (initiative?.enabled && initiative.anticipate)
+      void notePlan(sessionId, remark).catch(() => {})
     if (!initiative?.enabled || !initiative.nameTopics) {
       initiativeStore.remember({ topic: remark, characterId })
       void reflectIfDue(sessionId)
@@ -1591,6 +1621,8 @@ export const useChatStore = defineStore('chat', () => {
 
   /** The elected agent receiver acknowledges a control event after its session inbox persists it. No response is created. */
   async function receiveInterruption(event: StoredVoiceInterruption) {
+    // Someone cut her off while she spoke.
+    noteSocialEvent('interrupted', event.turn.sessionId)
     await cancelTurn(event.turn)
     await chatSession.recordInterruption(event)
     return { status: 'acknowledged' as const }

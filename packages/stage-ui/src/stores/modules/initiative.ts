@@ -1,24 +1,29 @@
 import type { TopicAttention } from '@proj-airi/cognitive-airicog/attention'
-import type { InitiativeDecision, RaisedTopic, UnansweredInitiative } from '@proj-airi/cognitive-airicog/initiative'
-import type { Episode } from '@proj-airi/cognitive-airicog/memory'
+import type { InitiativeDecision, RaisedTopic, ReturnedPresence, UnansweredInitiative } from '@proj-airi/cognitive-airicog/initiative'
+import type { Anticipation, Episode } from '@proj-airi/cognitive-airicog/memory'
 import type { Temperament, TemperamentSnapshot } from '@proj-airi/cognitive-airicog/ontogenesis'
 
 import type { AiriExtension } from '../../types/airiCard'
 
 import {
   asInitiativeCandidates,
+  asInitiativePlans,
+  createAnticipation,
   createDefaultInitiativeConfig,
   createOrchestrator,
   createTemperament,
   createTopicAttention,
   decideInitiative,
   mergeCandidates,
+  recall,
   shouldRetain,
+  shouldRetainAnticipation,
   topicAttentionEcanConfig,
 } from '@proj-airi/cognitive-airicog'
-import { useLocalStorage } from '@vueuse/core'
+import { useDocumentVisibility, useLocalStorage } from '@vueuse/core'
 import { defineStore } from 'pinia'
-import { computed, ref } from 'vue'
+import { array, number, object, optional, picklist, safeParse, string } from 'valibot'
+import { computed, ref, watch } from 'vue'
 
 /** The character whose state the store holds before a host names one. */
 const DEFAULT_CHARACTER = 'default'
@@ -28,6 +33,47 @@ const DEFAULT_CHARACTER = 'default'
  * counts as ignored.
  */
 const ANSWER_WINDOW_MS = 120_000
+
+/** Shortest absence that counts as a return. A shorter gap is not an absence. */
+const RETURN_MIN_AWAY_MS = 900_000
+
+/** Most episodes kept for one character between sessions. The firmest ones stay. */
+const MAX_KEPT_EPISODES = 200
+
+/** Most plans held for one character. The oldest one goes first. */
+const MAX_PLANS = 20
+
+/** How an unprompted remark of hers ended. */
+export type InitiativeOutcome = 'answered' | 'ignored'
+
+/** What she keeps of one character between sessions, on this device. */
+interface MemorySnapshot {
+  episodes: Episode[]
+  lastReflectionAt?: number
+}
+
+/** The shape of a stored {@link MemorySnapshot}. Stored data can be from another version. */
+const memorySnapshotSchema = object({
+  episodes: array(object({
+    id: string(),
+    atomId: optional(string()),
+    at: number(),
+    salience: number(),
+    valence: optional(number()),
+    recalledAt: optional(array(number())),
+    kind: optional(picklist(['experience', 'reflection'])),
+    sources: optional(array(string())),
+  })),
+  lastReflectionAt: optional(number()),
+})
+
+/** The shape of the stored plans of one character. */
+const plansSchema = array(object({
+  id: string(),
+  what: string(),
+  dueAt: number(),
+  notedAt: number(),
+}))
 
 /** What she learned about speaking up, for display. */
 export interface LearnedTemperament {
@@ -152,6 +198,29 @@ export const useInitiativeStore = defineStore('initiative', () => {
   let lastPollAt: number | undefined
   /** Where her current arousal comes from, when a host supplies one. */
   let moodSource: (() => number | undefined) | undefined
+  /** Where the things she can suggest doing come from, when a host supplies one. */
+  let activitySource: (() => readonly string[]) | undefined
+  /** When she last suggested an activity. */
+  let lastActivityAt: number | undefined
+  /** The user came back and she has not greeted them yet. Her speaking or the user's clears it. */
+  let returned: ReturnedPresence | undefined
+  const outcomeHandlers = new Set<(outcome: InitiativeOutcome) => void>()
+  /** The characters configured at least once since the app started. */
+  const sessionStarted = new Set<string>()
+
+  /**
+   * What each character keeps between sessions, on this device. Only a card
+   * with `keepMemory` reads or changes it.
+   */
+  const memorySnapshots = useLocalStorage<Record<string, unknown>>('settings/initiative/memories', {})
+  /** When the user last spoke to each character, or came back to it. For `greetOnReturn`. */
+  const lastSeen = useLocalStorage<Record<string, number>>('settings/initiative/last-seen', {})
+  /**
+   * The plans the user told each character about, kept on this device. A
+   * plan is useless unless it survives a restart, so a card with `anticipate`
+   * always keeps them.
+   */
+  const planSnapshots = useLocalStorage<Record<string, unknown>>('settings/initiative/plans', {})
 
   /**
    * How the active character card configures speaking up, with the module's own
@@ -165,6 +234,106 @@ export const useInitiativeStore = defineStore('initiative', () => {
 
   function configure(settings: AiriInitiativeSettings): void {
     cardSettings.value = settings
+    restoreMemory()
+
+    // The first time a character is configured in a session can be a return:
+    // the app started, or the user came back to this character. A later
+    // call is a settings change, not a return.
+    const characterId = activeCharacterId.value
+    if (sessionStarted.has(characterId))
+      return
+    sessionStarted.add(characterId)
+    const seenAt = lastSeen.value[characterId]
+    if (seenAt !== undefined)
+      noteReturn(Date.now() - seenAt)
+  }
+
+  /**
+   * Brings back what the active character kept, for a card with `keepMemory`.
+   * Another card leaves the kept memory unread. `dropKeptMemory` deletes it.
+   */
+  function restoreMemory(): void {
+    const characterId = activeCharacterId.value
+    if (!cardSettings.value.keepMemory)
+      return
+
+    const stored = safeParse(memorySnapshotSchema, memorySnapshots.value[characterId])
+    if (!stored.success)
+      return
+
+    const known = new Set(episodes.value.map(episode => episode.id))
+    const restored = stored.output.episodes.filter(episode => !known.has(episode.id))
+    if (restored.length > 0)
+      episodes.value = [...restored, ...episodes.value]
+    lastReflectionAt.value ??= stored.output.lastReflectionAt
+  }
+
+  /** Keeps the active character's memory, for a card with `keepMemory`. */
+  function keepMemory(now: number = Date.now()): void {
+    if (!cardSettings.value.keepMemory)
+      return
+
+    const snapshot: MemorySnapshot = {
+      episodes: recall(episodes.value, now)
+        .slice(0, MAX_KEPT_EPISODES)
+        .map(recalled => recalled.episode)
+        .sort((a, b) => a.at - b.at),
+      ...(lastReflectionAt.value !== undefined ? { lastReflectionAt: lastReflectionAt.value } : {}),
+    }
+    memorySnapshots.value = { ...memorySnapshots.value, [activeCharacterId.value]: snapshot }
+  }
+
+  /**
+   * Deletes what `characterId` kept between sessions. For the moment a user
+   * turns `keepMemory` off. What she holds in this session stays until it fades.
+   */
+  function dropKeptMemory(characterId: string): void {
+    if (!(characterId in memorySnapshots.value))
+      return
+    memorySnapshots.value = Object.fromEntries(Object.entries(memorySnapshots.value).filter(([id]) => id !== characterId))
+  }
+
+  function markSeen(at: number): void {
+    lastSeen.value = { ...lastSeen.value, [activeCharacterId.value]: at }
+  }
+
+  /**
+   * Records that the user came back after `awayMs`. A card with
+   * `greetOnReturn` can then greet them first. A gap under fifteen minutes
+   * is not an absence.
+   */
+  function noteReturn(awayMs: number, now: number = Date.now()): void {
+    if (!cardSettings.value.greetOnReturn || !(awayMs >= RETURN_MIN_AWAY_MS))
+      return
+    returned = { at: now, awayMs }
+    markSeen(now)
+  }
+
+  /** The plans of `characterId`, or of the active character without an id. */
+  function plansOf(characterId?: string): readonly Anticipation[] {
+    const stored = safeParse(plansSchema, planSnapshots.value[characterId ?? activeCharacterId.value])
+    return stored.success ? stored.output : []
+  }
+
+  function setPlans(characterId: string, plans: readonly Anticipation[]): void {
+    planSnapshots.value = { ...planSnapshots.value, [characterId]: [...plans] }
+  }
+
+  /**
+   * Keeps something the user said is coming up, `hoursFromNow` after `at`.
+   * A plan with the same description replaces the earlier one, so a
+   * correction of its time takes effect. A result that is not a usable plan
+   * is skipped.
+   */
+  function notePlan(found: { what: string, hoursFromNow: number, characterId?: string }, at: number = Date.now()): void {
+    const characterId = found.characterId ?? activeCharacterId.value
+    const current = plansOf(characterId)
+    const plan = createAnticipation({ id: `plan_${at}_${current.length}`, what: found.what, hoursFromNow: found.hoursFromNow }, at)
+    if (!plan)
+      return
+
+    const same = plan.what.toLowerCase()
+    setPlans(characterId, [...current.filter(existing => existing.what.toLowerCase() !== same), plan].slice(-MAX_PLANS))
   }
 
   /**
@@ -176,6 +345,7 @@ export const useInitiativeStore = defineStore('initiative', () => {
     if (characterId === activeCharacterId.value)
       return
 
+    keepMemory()
     parked.set(activeCharacterId.value, {
       episodes: episodes.value,
       lastReflectionAt: lastReflectionAt.value,
@@ -192,6 +362,8 @@ export const useInitiativeStore = defineStore('initiative', () => {
     lastMusingAt = next?.lastMusingAt
     awaitingAnswerSince = undefined
     unanswered = undefined
+    returned = undefined
+    lastActivityAt = undefined
     activeCharacterId.value = characterId
     mind = mindOf(characterId)
   }
@@ -210,6 +382,8 @@ export const useInitiativeStore = defineStore('initiative', () => {
 
   function settleAnswer(answered: boolean): void {
     awaitingAnswerSince = undefined
+    for (const handler of outcomeHandlers)
+      handler(answered ? 'answered' : 'ignored')
     const temperament = activeTemperament()
     if (!temperament)
       return
@@ -226,6 +400,9 @@ export const useInitiativeStore = defineStore('initiative', () => {
     if (characterId !== undefined && characterId !== activeCharacterId.value)
       return
     unanswered = undefined
+    // The user spoke first, so a greeting is moot.
+    returned = undefined
+    markSeen(at)
     if (awaitingAnswerSince !== undefined && at >= awaitingAnswerSince)
       settleAnswer(at - awaitingAnswerSince <= ANSWER_WINDOW_MS)
   }
@@ -323,6 +500,8 @@ export const useInitiativeStore = defineStore('initiative', () => {
       valence: entry.valence,
     })
     mindOf(entry.characterId ?? activeCharacterId.value).notice(entry.topic, salience, at)
+    if (entry.characterId === undefined || entry.characterId === activeCharacterId.value)
+      keepMemory(at)
   }
 
   /**
@@ -340,6 +519,8 @@ export const useInitiativeStore = defineStore('initiative', () => {
         characterMind.notice(insight.atomId, insight.salience, insight.at)
     }
     memory.setLastReflectionAt(at)
+    if (characterId === undefined || characterId === activeCharacterId.value)
+      keepMemory(at)
   }
 
   function remember(
@@ -366,7 +547,9 @@ export const useInitiativeStore = defineStore('initiative', () => {
     if (awaitingAnswerSince !== undefined && now - awaitingAnswerSince > ANSWER_WINDOW_MS)
       settleAnswer(false)
 
-    const { refractorySeconds, moodTempo, muse, spontaneous, followUp } = cardSettings.value
+    const { refractorySeconds, moodTempo, muse, spontaneous, followUp, greetOnReturn, anticipate, suggestActivities } = cardSettings.value
+    const plans = anticipate ? asInitiativePlans(plansOf(), now) : []
+    const activities = suggestActivities ? activitySource?.() ?? [] : []
     const elapsedMs = lastPollAt === undefined ? 0 : now - lastPollAt
     lastPollAt = now
     const factor = activeTemperament()?.thresholdFactor() ?? 1
@@ -383,6 +566,9 @@ export const useInitiativeStore = defineStore('initiative', () => {
       ...(moodTempo ? { arousal: moodSource?.() } : {}),
       ...(muse ? { musing: true, lastMusingAt } : {}),
       ...(followUp ? { unanswered } : {}),
+      ...(greetOnReturn && returned ? { returned } : {}),
+      ...(plans.length > 0 ? { plans } : {}),
+      ...(activities.length > 0 ? { activities, lastActivityAt } : {}),
       ...(spontaneous ? { chance: { random, elapsedMs } } : {}),
     }, {
       ...(threshold !== undefined ? { threshold } : {}),
@@ -393,22 +579,41 @@ export const useInitiativeStore = defineStore('initiative', () => {
       return decision
 
     lastInitiativeAt.value = now
-    if (decision.kind === 'follow-up') {
-      // A follow-up continues the remark it follows. The answer window and
-      // the remark it waits on stay as they were.
-      if (unanswered)
-        unanswered = { ...unanswered, followedUp: true }
-    }
-    else {
-      awaitingAnswerSince = now
-      if (decision.kind === 'topic') {
+    // She has spoken, so a greeting is moot.
+    returned = undefined
+    switch (decision.kind) {
+      case 'follow-up':
+        // A follow-up continues the remark it follows. The answer window and
+        // the remark it waits on stay as they were.
+        if (unanswered)
+          unanswered = { ...unanswered, followedUp: true }
+        break
+      case 'reunion':
+        // The user can have opened the app and left. An unanswered greeting
+        // is not a remark she was ignored on, so nothing waits on it.
+        unanswered = undefined
+        break
+      case 'topic':
+        awaitingAnswerSince = now
         recentlyRaised.value.push({ atomId: decision.topicAtomId, at: now })
         unanswered = { at: now, atomId: decision.topicAtomId, followedUp: false }
-      }
-      else {
+        break
+      case 'musing':
+        awaitingAnswerSince = now
         lastMusingAt = now
         unanswered = { at: now, followedUp: false }
-      }
+        break
+      case 'check-in':
+        awaitingAnswerSince = now
+        // She asks about a plan once.
+        setPlans(activeCharacterId.value, plansOf().filter(plan => plan.id !== decision.planId))
+        unanswered = { at: now, followedUp: false }
+        break
+      case 'activity':
+        awaitingAnswerSince = now
+        lastActivityAt = now
+        unanswered = { at: now, followedUp: false }
+        break
     }
 
     for (const handler of handlers)
@@ -422,8 +627,17 @@ export const useInitiativeStore = defineStore('initiative', () => {
    * every passing remark forever.
    */
   function forget(now: number = Date.now()): void {
-    episodes.value = episodes.value.filter(episode => shouldRetain(episode, now))
+    const held = episodes.value.filter(episode => shouldRetain(episode, now))
+    if (held.length !== episodes.value.length) {
+      episodes.value = held
+      keepMemory(now)
+    }
     mind.prune(new Set(episodes.value.flatMap(episode => episode.atomId === undefined ? [] : [episode.atomId])))
+
+    const plans = plansOf()
+    const kept = plans.filter(plan => shouldRetainAnticipation(plan, now))
+    if (kept.length !== plans.length)
+      setPlans(activeCharacterId.value, kept)
   }
 
   /**
@@ -433,6 +647,40 @@ export const useInitiativeStore = defineStore('initiative', () => {
   function useMoodSource(source: () => number | undefined): void {
     moodSource = source
   }
+
+  /**
+   * Gives the store a reader for the things she can suggest doing now, by
+   * name. A card with `suggestActivities` reads it on each poll. An empty
+   * list means nothing can be suggested now, for example during a game.
+   */
+  function useActivitySource(source: () => readonly string[]): void {
+    activitySource = source
+  }
+
+  /**
+   * Called when an unprompted remark of hers is settled: the user answered
+   * it, or two minutes passed without an answer. Returns an unsubscribe.
+   */
+  function onOutcome(handler: (outcome: InitiativeOutcome) => void): () => void {
+    outcomeHandlers.add(handler)
+
+    return () => outcomeHandlers.delete(handler)
+  }
+
+  // The page going out of view and coming back is one way the user returns.
+  // The other is the app starting, which `configure` reads from `lastSeen`.
+  const visibility = useDocumentVisibility()
+  let hiddenAt: number | undefined
+  watch(visibility, (state) => {
+    if (state === 'hidden') {
+      hiddenAt = Date.now()
+      return
+    }
+    if (hiddenAt !== undefined) {
+      noteReturn(Date.now() - hiddenAt)
+      hiddenAt = undefined
+    }
+  })
 
   /** Topics associated with `topic` on her mind, strongest first. */
   function associationsOf(topic: string) {
@@ -550,6 +798,12 @@ export const useInitiativeStore = defineStore('initiative', () => {
     forget,
     associationsOf,
     useMoodSource,
+    useActivitySource,
+    onOutcome,
+    noteReturn,
+    notePlan,
+    plansOf,
+    dropKeptMemory,
     onInitiative,
     start,
     stop,

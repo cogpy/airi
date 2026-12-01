@@ -41,6 +41,23 @@ const moodTempo = cardSetting('moodTempo', false)
 const muse = cardSetting('muse', false)
 const spontaneous = cardSetting('spontaneous', false)
 const followUp = cardSetting('followUp', false)
+const socialMood = cardSetting('socialMood', false)
+const greetOnReturn = cardSetting('greetOnReturn', false)
+const anticipate = cardSetting('anticipate', false)
+const suggestActivities = cardSetting('suggestActivities', false)
+
+/**
+ * Turning the setting off also deletes what the character kept on this
+ * device. A user who turns it off expects the kept memories to be gone.
+ */
+const keepMemory = computed({
+  get: () => settings.value.keepMemory ?? false,
+  set: (value: boolean) => {
+    if (!value)
+      initiativeStore.dropKeptMemory(activeCardId.value)
+    void cardStore.updateActiveCardInitiative({ keepMemory: value })
+  },
+})
 
 const learned = computed(() => initiativeStore.learnedTemperamentOf(activeCardId.value))
 const percent = new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 0 })
@@ -119,6 +136,31 @@ const percent = new Intl.NumberFormat(undefined, { style: 'percent', maximumFrac
           v-model="followUp"
           :label="t('settings.pages.modules.initiative.follow-up.label')"
           :description="t('settings.pages.modules.initiative.follow-up.description')"
+        />
+        <FieldCheckbox
+          v-model="socialMood"
+          :label="t('settings.pages.modules.initiative.social-mood.label')"
+          :description="t('settings.pages.modules.initiative.social-mood.description')"
+        />
+        <FieldCheckbox
+          v-model="keepMemory"
+          :label="t('settings.pages.modules.initiative.keep-memory.label')"
+          :description="t('settings.pages.modules.initiative.keep-memory.description')"
+        />
+        <FieldCheckbox
+          v-model="greetOnReturn"
+          :label="t('settings.pages.modules.initiative.greet-on-return.label')"
+          :description="t('settings.pages.modules.initiative.greet-on-return.description')"
+        />
+        <FieldCheckbox
+          v-model="anticipate"
+          :label="t('settings.pages.modules.initiative.anticipate.label')"
+          :description="t('settings.pages.modules.initiative.anticipate.description')"
+        />
+        <FieldCheckbox
+          v-model="suggestActivities"
+          :label="t('settings.pages.modules.initiative.suggest-activities.label')"
+          :description="t('settings.pages.modules.initiative.suggest-activities.description')"
         />
       </div>
     </template>

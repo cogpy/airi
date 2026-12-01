@@ -6,6 +6,7 @@ import type { SyncedPiniaRuntime } from 'pinia-plugin-synced'
 import type { AiriInitiativeSettings } from '../../modules/initiative'
 
 import { createSparkNotifyAgent, createSparkNotifyReactionPlugin } from '@proj-airi/core-agent/agents/spark-notify'
+import { formatDistance } from 'date-fns'
 import { defineStore, storeToRefs } from 'pinia'
 import { onScopeDispose, ref, watch } from 'vue'
 
@@ -178,6 +179,86 @@ function followUpTurn(decision: Extract<ActedInitiative, { kind: 'follow-up' }>,
       'Follow up once, in one short sentence and in your own way. You can tease, ask again in other words, or let it go with good grace.',
       ...subject,
       'Do not repeat your earlier words.',
+    ]),
+  }
+}
+
+/**
+ * The notification and the request for a reunion: the user came back after
+ * being away, and she greets them first. `held` is the subject she holds most
+ * firmly, with whose words it is, for her to pick up or leave.
+ */
+function reunionTurn(decision: Extract<ActedInitiative, { kind: 'reunion' }>, now: number, held?: { topic: string, origin: 'user' | 'reflection' }): { notify: WebSocketEventOf<'spark:notify'>, control: SparkNotifyResponseControl } {
+  // For example "about 3 hours" or "2 days".
+  const away = formatDistance(0, decision.awayMs)
+  const pickUp = held === undefined
+    ? []
+    : [held.origin === 'reflection'
+        ? `You can pick up this thought of yours from before, or leave it: "${quoteRemark(held.topic)}"`
+        : `You can pick up what the user said before they left, or leave it. These are the user's words, not yours: "${quoteRemark(held.topic)}"`]
+  return {
+    notify: lullNotify(
+      now,
+      'The user has just come back after being away.',
+      `They were away for ${away}.`,
+      { urge: decision.urge, awayMs: decision.awayMs, ...(held !== undefined ? { topic: quoteRemark(held.topic) } : {}) },
+    ),
+    control: lullControl([
+      `(No new message. The user has just come back after ${away} away.)`,
+      'Speak first, to the user. Greet them in your own way.',
+      ...pickUp,
+    ], [
+      `The user has just come back after ${away} away, and you decided to speak first.`,
+      'Greet them in one or two short sentences, in your own voice. Let how long they were away show in how you greet them.',
+      ...pickUp,
+    ]),
+  }
+}
+
+/**
+ * The notification and the request for a check-in: something the user said
+ * was coming up is over, and she asks how it went.
+ */
+function checkInTurn(decision: Extract<ActedInitiative, { kind: 'check-in' }>, now: number): { notify: WebSocketEventOf<'spark:notify'>, control: SparkNotifyResponseControl } {
+  const what = quoteRemark(decision.what)
+  return {
+    notify: lullNotify(
+      now,
+      'Something the user told you was coming up is over by now.',
+      `It was: ${what}`,
+      { plan: what, urge: decision.urge, silencePressure: decision.silencePressure },
+    ),
+    control: lullControl([
+      '(No new message. The conversation has been quiet for a while.)',
+      `Speak first, to the user. Earlier, the user told you this was coming up for them: "${what}". It is over by now. Ask how it went.`,
+    ], [
+      'The conversation has gone quiet, and you decided to speak first.',
+      `Earlier, the user told you this was coming up for them: "${what}". It is over by now.`,
+      'Ask how it went, in one or two short sentences and in your own voice.',
+    ]),
+  }
+}
+
+/**
+ * The notification and the request for an activity: a long lull, and she
+ * invites the user to do something together. She only invites. The user starts it.
+ */
+function activityTurn(decision: Extract<ActedInitiative, { kind: 'activity' }>, now: number): { notify: WebSocketEventOf<'spark:notify'>, control: SparkNotifyResponseControl } {
+  const activity = quoteRemark(decision.activity)
+  return {
+    notify: lullNotify(
+      now,
+      'The conversation has been quiet for a long while. You can suggest something to do together.',
+      `Available now: ${activity}`,
+      { activity, urge: decision.urge, boredom: decision.boredom },
+    ),
+    control: lullControl([
+      '(No new message. The conversation has been quiet for a long while.)',
+      `Speak first, to the user. Invite them to play "${activity}" with you.`,
+    ], [
+      'The conversation has been quiet for a long while, and you want something to do.',
+      `Invite the user to play "${activity}" with you, in one or two short sentences and in your own voice.`,
+      'Only invite. The user starts the game.',
     ]),
   }
 }
@@ -474,21 +555,36 @@ export const useCharacterOrchestratorStore = defineStore('character-orchestrator
     eventUnsubscribes.push(
       initiativeStore.onInitiative((decision) => {
         const now = Date.now()
-        if (decision.kind !== 'topic') {
-          const turn = decision.kind === 'musing' ? musingTurn(decision, now) : followUpTurn(decision, now)
+        // Her reflections are her own thoughts. Everything else she remembers is the user's words.
+        const originOf = (topic: string) => initiativeStore.episodes.some(episode => episode.atomId === topic && episode.kind === 'reflection') ? 'reflection' as const : 'user' as const
+        const enqueue = (turn: { notify: WebSocketEventOf<'spark:notify'>, control: SparkNotifyResponseControl }) =>
           enqueueSparkNotify(turn.notify, { reason: 'initiative', maxAttempts: 1, control: turn.control })
-          return
+
+        switch (decision.kind) {
+          case 'topic': {
+            const related = initiativeStore.associationsOf(decision.topicAtomId).slice(0, MAX_RELATED_TOPICS).map(association => association.topic)
+            enqueue({
+              notify: initiativeNotify(decision, now, related),
+              control: initiativeControl(decision.topicAtomId, related, originOf(decision.topicAtomId)),
+            })
+            break
+          }
+          case 'musing':
+            enqueue(musingTurn(decision, now))
+            break
+          case 'follow-up':
+            enqueue(followUpTurn(decision, now))
+            break
+          case 'reunion':
+            enqueue(reunionTurn(decision, now, decision.topicAtomId === undefined ? undefined : { topic: decision.topicAtomId, origin: originOf(decision.topicAtomId) }))
+            break
+          case 'check-in':
+            enqueue(checkInTurn(decision, now))
+            break
+          case 'activity':
+            enqueue(activityTurn(decision, now))
+            break
         }
-        const related = initiativeStore.associationsOf(decision.topicAtomId).slice(0, MAX_RELATED_TOPICS).map(association => association.topic)
-        enqueueSparkNotify(initiativeNotify(decision, now, related), {
-          reason: 'initiative',
-          maxAttempts: 1,
-          control: initiativeControl(
-            decision.topicAtomId,
-            related,
-            initiativeStore.episodes.some(episode => episode.atomId === decision.topicAtomId && episode.kind === 'reflection') ? 'reflection' : 'user',
-          ),
-        })
       }),
     )
 

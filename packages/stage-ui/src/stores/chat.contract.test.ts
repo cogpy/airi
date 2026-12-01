@@ -288,6 +288,8 @@ const initiativeMocks = vi.hoisted(() => {
     noteInteraction: vi.fn(),
     noteUserTurn: vi.fn(),
     useMoodSource: vi.fn(),
+    onOutcome: vi.fn(() => () => {}),
+    notePlan: vi.fn(),
     recordEpisode: vi.fn(),
     remember: vi.fn(),
     episodes: [] as { id: string, atomId?: string, at: number, salience: number, kind?: 'experience' | 'reflection' }[],
@@ -1370,6 +1372,98 @@ describe('chat store contract', () => {
     const source = initiativeMocks.useMoodSource.mock.calls[0]?.[0] as () => number
     expect(source()).toBeGreaterThanOrEqual(0)
     expect(source()).toBeLessThanOrEqual(1)
+  })
+
+  it('lets what happens to her remarks move her mood for a card with socialMood', () => {
+    initiativeMocks.useMoodSource.mockClear()
+    initiativeMocks.onOutcome.mockClear()
+    cardMock.activeCard = { extensions: { airi: { modules: { initiative: { enabled: true, socialMood: true } } } } }
+
+    try {
+      useChatStore()
+      const arousal = initiativeMocks.useMoodSource.mock.calls[0]?.[0] as () => number
+      const settle = (initiativeMocks.onOutcome.mock.calls as unknown[][])[0]?.[0] as (outcome: 'answered' | 'ignored') => void
+
+      const resting = arousal()
+      settle('ignored')
+      const subdued = arousal()
+      settle('answered')
+      settle('answered')
+
+      expect(subdued).toBeLessThan(resting)
+      expect(arousal()).toBeGreaterThan(subdued)
+    }
+    finally {
+      cardMock.activeCard = undefined
+    }
+  })
+
+  it('leaves her mood alone for a card without socialMood', () => {
+    initiativeMocks.useMoodSource.mockClear()
+    initiativeMocks.onOutcome.mockClear()
+
+    useChatStore()
+    const arousal = initiativeMocks.useMoodSource.mock.calls[0]?.[0] as () => number
+    const settle = (initiativeMocks.onOutcome.mock.calls as unknown[][])[0]?.[0] as (outcome: 'answered' | 'ignored') => void
+
+    const resting = arousal()
+    settle('ignored')
+
+    expect(arousal()).toBe(resting)
+  })
+
+  it('notes a plan from a remark for a card that opts into anticipate', async () => {
+    // "Interview tomorrow" is worth asking about the day after, so the card
+    // pays one model call to find it.
+    initiativeMocks.notePlan.mockClear()
+    cardMock.activeCard = { extensions: { airi: { modules: { initiative: { enabled: true, anticipate: true } } } } }
+    topicNamingStreamMock.mockImplementationOnce(async ({ options }) => {
+      await options.onStreamEvent({ type: 'text-delta', text: '20 | job interview' })
+    })
+
+    llmStreamMock.mockImplementationOnce(async (_model: string, _chatProvider: GenerationProvider, _messages: Conversation, options: StreamOptions) => {
+      await options.onStreamEvent?.({ type: 'text-delta', text: 'good luck!' })
+      await options.onStreamEvent?.({ type: 'finish' })
+    })
+
+    try {
+      const store = useChatStore()
+      await store.send({ sessionId: 'session-1', text: 'I have a job interview tomorrow' })
+      await vi.waitFor(() => expect(initiativeMocks.notePlan).toHaveBeenCalledOnce())
+
+      expect(initiativeMocks.notePlan).toHaveBeenCalledWith({ what: 'job interview', hoursFromNow: 20, characterId: 'alice' }, expect.any(Number))
+    }
+    finally {
+      cardMock.activeCard = undefined
+      topicNamingStreamMock.mockReset()
+    }
+  })
+
+  it('notes no plan when the remark has none', async () => {
+    initiativeMocks.notePlan.mockClear()
+    cardMock.activeCard = { extensions: { airi: { modules: { initiative: { enabled: true, anticipate: true } } } } }
+    const asked = vi.fn()
+    topicNamingStreamMock.mockImplementationOnce(async ({ options }) => {
+      await options.onStreamEvent({ type: 'text-delta', text: 'none' })
+      asked()
+    })
+
+    llmStreamMock.mockImplementationOnce(async (_model: string, _chatProvider: GenerationProvider, _messages: Conversation, options: StreamOptions) => {
+      await options.onStreamEvent?.({ type: 'text-delta', text: 'hi!' })
+      await options.onStreamEvent?.({ type: 'finish' })
+    })
+
+    try {
+      const store = useChatStore()
+      await store.send({ sessionId: 'session-1', text: 'hello' })
+      await vi.waitFor(() => expect(asked).toHaveBeenCalledOnce())
+
+      expect(initiativeMocks.notePlan).not.toHaveBeenCalled()
+    }
+    finally {
+      cardMock.activeCard = undefined
+      topicNamingStreamMock.mockReset()
+    }
   })
 
   it('names the subject of a remark for a card that opts into nameTopics', async () => {

@@ -1097,6 +1097,31 @@ pages:
         label: Follow up when ignored
         description: >-
           If nobody answers what the character raised, she follows up one time.
+      social-mood:
+        label: Feel what happens
+        description: >-
+          An answer to something the character raised lifts her mood. No answer
+          lowers it. Being talked over rattles her.
+      keep-memory:
+        label: Keep memories after a restart
+        description: >-
+          What the character remembers stays on this device when the app
+          closes. Turn it off to delete what she kept.
+      greet-on-return:
+        label: Greet you when you come back
+        description: >-
+          When you come back after some time away, the character speaks first.
+      anticipate:
+        label: Remember your plans
+        description: >-
+          When you mention something that is coming up, the character notes it
+          and asks how it went afterwards. Uses one model call for each of your
+          messages. The plans stay on this device.
+      suggest-activities:
+        label: Suggest a game when bored
+        description: >-
+          After a long lull, the character can invite you to a co-play game.
+          Applies only to a card that has co-play turned on.
     gaming-coplay:
       title: Co-play
       description: Play turn-based games with your character

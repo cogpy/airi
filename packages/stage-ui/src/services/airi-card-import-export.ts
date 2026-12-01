@@ -312,6 +312,11 @@ function sanitizeInitiative(source: Record<string, unknown>): NonNullable<AiriEx
     ...flag('muse'),
     ...flag('spontaneous'),
     ...flag('followUp'),
+    ...flag('socialMood'),
+    ...flag('keepMemory'),
+    ...flag('greetOnReturn'),
+    ...flag('anticipate'),
+    ...flag('suggestActivities'),
   }
 }
 

@@ -9,6 +9,7 @@ import { nextTick } from 'vue'
 import { useInitiativeStore } from './initiative'
 
 const MINUTE = 60_000
+const HOUR = 3_600_000
 const DAY = 86_400_000
 
 /** A chat the test can speak into, standing in for the real chat store. */
@@ -486,6 +487,348 @@ describe('initiative store', () => {
       // A draw at the top of the range does not fire either.
       expect(initiative.poll(now + 10 * MINUTE + 5000, 0.999999)).toMatchObject({ act: false, reason: 'not-yet' })
       expect(initiative.poll(now + 10 * MINUTE + 10_000, 0)).toMatchObject({ act: true, kind: 'topic' })
+    })
+  })
+
+  describe('what happens to her remarks', () => {
+    it('reports a remark that the user answered', () => {
+      const initiative = useInitiativeStore()
+      const heard = vi.fn()
+      const now = Date.now()
+
+      initiative.onOutcome(heard)
+      initiative.configure({ enabled: true })
+      initiative.remember({ topic: 'atom_minecraft', salience: 0.9 }, now)
+      initiative.poll(now + 10 * MINUTE)
+      initiative.noteUserTurn(now + 10 * MINUTE + 30_000)
+
+      expect(heard).toHaveBeenCalledExactlyOnceWith('answered')
+    })
+
+    it('reports a remark that nobody answered', () => {
+      const initiative = useInitiativeStore()
+      const heard = vi.fn()
+      const now = Date.now()
+
+      initiative.onOutcome(heard)
+      initiative.configure({ enabled: true })
+      initiative.remember({ topic: 'atom_minecraft', salience: 0.9 }, now)
+      initiative.poll(now + 10 * MINUTE)
+      initiative.poll(now + 13 * MINUTE)
+
+      expect(heard).toHaveBeenCalledExactlyOnceWith('ignored')
+    })
+
+    it('stops reporting to a listener that unsubscribed', () => {
+      const initiative = useInitiativeStore()
+      const heard = vi.fn()
+      const now = Date.now()
+
+      initiative.onOutcome(heard)()
+      initiative.configure({ enabled: true })
+      initiative.remember({ topic: 'atom_minecraft', salience: 0.9 }, now)
+      initiative.poll(now + 10 * MINUTE)
+      initiative.noteUserTurn(now + 10 * MINUTE + 30_000)
+
+      expect(heard).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('a card that keeps memory', () => {
+    it('brings back what she remembered in the next session', async () => {
+      const first = useInitiativeStore()
+      first.configure({ enabled: true, keepMemory: true })
+      first.remember({ topic: 'atom_minecraft', salience: 0.9 })
+      // Local storage is written on the next tick.
+      await nextTick()
+
+      setActivePinia(createPinia())
+      const restarted = useInitiativeStore()
+      expect(restarted.episodes).toHaveLength(0)
+      restarted.configure({ enabled: true, keepMemory: true })
+
+      expect(restarted.episodes.map(episode => episode.atomId)).toEqual(['atom_minecraft'])
+    })
+
+    it('restores the same memory only once', async () => {
+      const first = useInitiativeStore()
+      first.configure({ enabled: true, keepMemory: true })
+      first.remember({ topic: 'atom_minecraft', salience: 0.9 })
+      await nextTick()
+
+      setActivePinia(createPinia())
+      const restarted = useInitiativeStore()
+      restarted.configure({ enabled: true, keepMemory: true })
+      restarted.configure({ enabled: true, keepMemory: true, muse: true })
+
+      expect(restarted.episodes).toHaveLength(1)
+    })
+
+    it('keeps nothing for a card that does not ask', async () => {
+      const first = useInitiativeStore()
+      first.configure({ enabled: true })
+      first.remember({ topic: 'atom_minecraft', salience: 0.9 })
+      await nextTick()
+
+      setActivePinia(createPinia())
+      const restarted = useInitiativeStore()
+      restarted.configure({ enabled: true, keepMemory: true })
+
+      expect(restarted.episodes).toHaveLength(0)
+    })
+
+    it('keeps each character\'s memory apart', async () => {
+      const first = useInitiativeStore()
+      first.useCharacter('card-a')
+      first.configure({ enabled: true, keepMemory: true })
+      first.remember({ topic: 'atom_minecraft', salience: 0.9 })
+      await nextTick()
+
+      setActivePinia(createPinia())
+      const restarted = useInitiativeStore()
+      restarted.useCharacter('card-b')
+      restarted.configure({ enabled: true, keepMemory: true })
+
+      expect(restarted.episodes).toHaveLength(0)
+    })
+
+    it('deletes what she kept when asked', async () => {
+      const first = useInitiativeStore()
+      first.useCharacter('card-a')
+      first.configure({ enabled: true, keepMemory: true })
+      first.remember({ topic: 'atom_minecraft', salience: 0.9 })
+      first.dropKeptMemory('card-a')
+      await nextTick()
+
+      setActivePinia(createPinia())
+      const restarted = useInitiativeStore()
+      restarted.useCharacter('card-a')
+      restarted.configure({ enabled: true, keepMemory: true })
+
+      expect(restarted.episodes).toHaveLength(0)
+    })
+
+    it('ignores kept data that is not in the stored form', () => {
+      localStorage.setItem('settings/initiative/memories', JSON.stringify({ default: { episodes: [{ id: 7 }] } }))
+      const initiative = useInitiativeStore()
+
+      initiative.configure({ enabled: true, keepMemory: true })
+
+      expect(initiative.episodes).toHaveLength(0)
+    })
+  })
+
+  describe('a card that greets on return', () => {
+    it('greets the user who comes back after a long absence, once', () => {
+      const initiative = useInitiativeStore()
+      const now = Date.now()
+
+      initiative.configure({ enabled: true, greetOnReturn: true })
+      initiative.noteReturn(3 * HOUR, now)
+
+      expect(initiative.poll(now + 5000)).toMatchObject({ act: true, kind: 'reunion', awayMs: 3 * HOUR })
+      expect(initiative.poll(now + 40_000).act).toBe(false)
+    })
+
+    it('offers the subject she holds most firmly', () => {
+      const initiative = useInitiativeStore()
+      const now = Date.now()
+
+      initiative.configure({ enabled: true, greetOnReturn: true })
+      initiative.recordEpisode({ topic: 'atom_minecraft', salience: 0.9 }, now)
+      initiative.noteInteraction(now)
+      initiative.noteReturn(3 * HOUR, now)
+
+      expect(initiative.poll(now + 5000)).toMatchObject({ act: true, kind: 'reunion', topicAtomId: 'atom_minecraft' })
+    })
+
+    it('does not greet when the user speaks first', () => {
+      const initiative = useInitiativeStore()
+      const now = Date.now()
+
+      initiative.configure({ enabled: true, greetOnReturn: true })
+      initiative.noteReturn(3 * HOUR, now)
+      initiative.noteUserTurn(now + 1000)
+
+      expect(initiative.poll(now + 5000).act).toBe(false)
+    })
+
+    it('does not treat a short gap as an absence', () => {
+      const initiative = useInitiativeStore()
+      const now = Date.now()
+
+      initiative.configure({ enabled: true, greetOnReturn: true })
+      initiative.noteReturn(MINUTE, now)
+
+      expect(initiative.poll(now + 5000).act).toBe(false)
+    })
+
+    it('does not treat a settings change as a return', async () => {
+      const initiative = useInitiativeStore()
+      initiative.configure({ enabled: true, greetOnReturn: true })
+      initiative.noteUserTurn(Date.now())
+      await nextTick()
+
+      // The user stays, says nothing for an hour, and then changes a setting.
+      vi.setSystemTime(Date.now() + HOUR)
+      initiative.configure({ enabled: true, greetOnReturn: true, muse: false })
+
+      expect(initiative.poll(Date.now() + 5000).act).toBe(false)
+    })
+
+    it('does not greet for a card that does not ask', () => {
+      const initiative = useInitiativeStore()
+      const now = Date.now()
+
+      initiative.configure({ enabled: true })
+      initiative.noteReturn(3 * HOUR, now)
+
+      expect(initiative.poll(now + 5000).act).toBe(false)
+    })
+
+    it('greets at the start of a session that follows an absence', async () => {
+      const first = useInitiativeStore()
+      first.configure({ enabled: true, greetOnReturn: true })
+      first.noteUserTurn(Date.now())
+      await nextTick()
+
+      vi.setSystemTime(Date.now() + 3 * HOUR)
+      setActivePinia(createPinia())
+      const restarted = useInitiativeStore()
+      restarted.configure({ enabled: true, greetOnReturn: true })
+
+      expect(restarted.poll(Date.now() + 5000)).toMatchObject({ act: true, kind: 'reunion' })
+    })
+
+    it('does not greet again when the card is configured again', async () => {
+      const first = useInitiativeStore()
+      first.configure({ enabled: true, greetOnReturn: true })
+      first.noteUserTurn(Date.now())
+      await nextTick()
+
+      vi.setSystemTime(Date.now() + 3 * HOUR)
+      setActivePinia(createPinia())
+      const restarted = useInitiativeStore()
+      restarted.configure({ enabled: true, greetOnReturn: true })
+      restarted.poll(Date.now() + 5000)
+      restarted.configure({ enabled: true, greetOnReturn: true, muse: true })
+
+      expect(restarted.poll(Date.now() + 40_000).act).toBe(false)
+    })
+  })
+
+  describe('a card that remembers plans', () => {
+    it('asks how a plan went once it is over, and only once', () => {
+      const initiative = useInitiativeStore()
+      const now = Date.now()
+
+      initiative.configure({ enabled: true, anticipate: true })
+      initiative.notePlan({ what: 'job interview', hoursFromNow: 20 }, now)
+
+      // Still ahead: a lull gives her nothing to ask about.
+      initiative.noteInteraction(now + 10 * HOUR)
+      expect(initiative.poll(now + 10 * HOUR + 10 * MINUTE).act).toBe(false)
+
+      initiative.noteInteraction(now + 22 * HOUR)
+      expect(initiative.poll(now + 22 * HOUR + 10 * MINUTE)).toMatchObject({ act: true, kind: 'check-in', what: 'job interview' })
+      expect(initiative.plansOf()).toEqual([])
+    })
+
+    it('does not ask for a card that does not ask for it', () => {
+      const initiative = useInitiativeStore()
+      const now = Date.now()
+
+      initiative.configure({ enabled: true })
+      initiative.notePlan({ what: 'job interview', hoursFromNow: 20 }, now)
+      initiative.noteInteraction(now + 22 * HOUR)
+
+      expect(initiative.poll(now + 22 * HOUR + 10 * MINUTE).act).toBe(false)
+    })
+
+    it('lets a later mention of a plan correct its time', () => {
+      const initiative = useInitiativeStore()
+      const now = Date.now()
+
+      initiative.notePlan({ what: 'exam', hoursFromNow: 20 }, now)
+      initiative.notePlan({ what: 'Exam', hoursFromNow: 30 }, now + 1000)
+
+      expect(initiative.plansOf()).toHaveLength(1)
+      expect(initiative.plansOf()[0]?.dueAt).toBe(now + 1000 + 30 * HOUR)
+    })
+
+    it('skips a plan that is not ahead', () => {
+      const initiative = useInitiativeStore()
+
+      initiative.notePlan({ what: 'exam', hoursFromNow: -2 })
+
+      expect(initiative.plansOf()).toEqual([])
+    })
+
+    it('keeps a plan for the character it was told to', () => {
+      const initiative = useInitiativeStore()
+
+      initiative.notePlan({ what: 'exam', hoursFromNow: 20, characterId: 'card-b' })
+
+      expect(initiative.plansOf()).toEqual([])
+      expect(initiative.plansOf('card-b')).toHaveLength(1)
+    })
+
+    it('keeps plans for the next session', async () => {
+      const first = useInitiativeStore()
+      first.notePlan({ what: 'exam', hoursFromNow: 20 })
+      await nextTick()
+
+      setActivePinia(createPinia())
+      const restarted = useInitiativeStore()
+
+      expect(restarted.plansOf().map(plan => plan.what)).toEqual(['exam'])
+    })
+
+    it('lets go of a plan once asking about it is stale', () => {
+      const initiative = useInitiativeStore()
+      const now = Date.now()
+
+      initiative.notePlan({ what: 'exam', hoursFromNow: 1 }, now)
+      initiative.forget(now + 30 * DAY)
+
+      expect(initiative.plansOf()).toEqual([])
+    })
+  })
+
+  describe('a card that suggests activities', () => {
+    it('suggests one after a long lull, while one is on offer', () => {
+      const initiative = useInitiativeStore()
+      const now = Date.now()
+
+      initiative.configure({ enabled: true, suggestActivities: true })
+      initiative.useActivitySource(() => ['Tic-tac-toe'])
+      initiative.noteInteraction(now)
+
+      expect(initiative.poll(now + 10 * MINUTE)).toMatchObject({ act: true, kind: 'activity', activity: 'Tic-tac-toe' })
+      // She does not suggest again straight away.
+      expect(initiative.poll(now + 11 * MINUTE).act).toBe(false)
+    })
+
+    it('suggests nothing while nothing is on offer', () => {
+      const initiative = useInitiativeStore()
+      const now = Date.now()
+
+      initiative.configure({ enabled: true, suggestActivities: true })
+      initiative.useActivitySource(() => [])
+      initiative.noteInteraction(now)
+
+      expect(initiative.poll(now + 10 * MINUTE)).toMatchObject({ act: false, reason: 'no-candidates' })
+    })
+
+    it('suggests nothing for a card that does not ask', () => {
+      const initiative = useInitiativeStore()
+      const now = Date.now()
+
+      initiative.configure({ enabled: true })
+      initiative.useActivitySource(() => ['Tic-tac-toe'])
+      initiative.noteInteraction(now)
+
+      expect(initiative.poll(now + 10 * MINUTE).act).toBe(false)
     })
   })
 

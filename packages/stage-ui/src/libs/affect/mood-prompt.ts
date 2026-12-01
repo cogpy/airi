@@ -122,3 +122,25 @@ export function createMoodTracker(
  * character that registers nothing at all when it happens reads as inert.
  */
 export const INTERRUPTED_AFFECT: AffectiveEvent = { valence: -0.3, arousal: 0.7 }
+
+/** Something that happened to her in the conversation, apart from what she expressed. */
+export type SocialEvent = 'answered' | 'ignored' | 'interrupted'
+
+/**
+ * How each thing that happens to her moves her mood.
+ *
+ * - `answered`: pleasant and a little rousing. Someone took up what she raised.
+ * - `ignored`: unpleasant and flattening, not a blow. One unanswered remark
+ *   makes her a little subdued, and several in a row make her quiet.
+ * - `interrupted`: see {@link INTERRUPTED_AFFECT}.
+ */
+const SOCIAL_AFFECT: Record<SocialEvent, AffectiveEvent> = {
+  answered: { valence: 0.5, arousal: 0.55 },
+  ignored: { valence: -0.4, arousal: 0.15 },
+  interrupted: INTERRUPTED_AFFECT,
+}
+
+/** The affective pull of something that happened to her. */
+export function socialEventToAffectiveEvent(event: SocialEvent): AffectiveEvent {
+  return SOCIAL_AFFECT[event]
+}

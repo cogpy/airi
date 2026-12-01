@@ -164,6 +164,32 @@ export interface AiriExtension {
        * When on, she follows up once if nobody answers something she raised.
        */
       followUp?: boolean
+      /**
+       * When on, what happens to her moves her mood. An answer to something
+       * she raised lifts it. No answer lowers it. Being talked over rattles her.
+       */
+      socialMood?: boolean
+      /**
+       * When on, her memories of what was said stay on this device between
+       * sessions, so a restart does not make her forget.
+       */
+      keepMemory?: boolean
+      /**
+       * When on, she speaks first when the user comes back after an absence:
+       * the app starts again, or the page comes back into view.
+       */
+      greetOnReturn?: boolean
+      /**
+       * When on, she notes what the user says is coming up, and asks how it
+       * went afterwards. Costs one model call for each user message. The
+       * plans stay on this device.
+       */
+      anticipate?: boolean
+      /**
+       * When on, a long lull makes her suggest something to do together, such
+       * as a co-play game. Only applies while something is available.
+       */
+      suggestActivities?: boolean
     }
 
     /** Prompt text that this card gives in place of the built-in text. */

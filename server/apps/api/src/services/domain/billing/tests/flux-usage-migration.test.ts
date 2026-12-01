@@ -4,7 +4,10 @@ import { PGlite } from '@electric-sql/pglite'
 import { readMigrationFiles } from 'drizzle-orm/migrator'
 import { expect, it } from 'vitest'
 
-it('adds usage storage, then drops the settlement archive and request-log Flux column, without touching wallets or ledger rows', async () => {
+// The test replays every migration in PGlite, which is setup work inside the test body.
+// It takes 2 to 3 seconds alone and more than 5 seconds next to other test files.
+// So it uses the time limit that the configuration gives to setup hooks.
+it('adds usage storage, then drops the settlement archive and request-log Flux column, without touching wallets or ledger rows', { timeout: 60_000 }, async () => {
   const client = new PGlite()
   try {
     const migrations = readMigrationFiles({ migrationsFolder: fileURLToPath(new URL('../../../../../drizzle', import.meta.url)) })

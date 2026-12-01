@@ -45,6 +45,10 @@ const socialMood = cardSetting('socialMood', false)
 const greetOnReturn = cardSetting('greetOnReturn', false)
 const anticipate = cardSetting('anticipate', false)
 const suggestActivities = cardSetting('suggestActivities', false)
+const learnRoutine = cardSetting('learnRoutine', false)
+const callbacks = cardSetting('callbacks', false)
+const opinions = cardSetting('opinions', false)
+const empathy = cardSetting('empathy', false)
 
 /**
  * Turning the setting off also deletes what the character kept on this
@@ -161,6 +165,26 @@ const percent = new Intl.NumberFormat(undefined, { style: 'percent', maximumFrac
           v-model="suggestActivities"
           :label="t('settings.pages.modules.initiative.suggest-activities.label')"
           :description="t('settings.pages.modules.initiative.suggest-activities.description')"
+        />
+        <FieldCheckbox
+          v-model="learnRoutine"
+          :label="t('settings.pages.modules.initiative.learn-routine.label')"
+          :description="t('settings.pages.modules.initiative.learn-routine.description')"
+        />
+        <FieldCheckbox
+          v-model="callbacks"
+          :label="t('settings.pages.modules.initiative.callbacks.label')"
+          :description="t('settings.pages.modules.initiative.callbacks.description')"
+        />
+        <FieldCheckbox
+          v-model="opinions"
+          :label="t('settings.pages.modules.initiative.opinions.label')"
+          :description="t('settings.pages.modules.initiative.opinions.description')"
+        />
+        <FieldCheckbox
+          v-model="empathy"
+          :label="t('settings.pages.modules.initiative.empathy.label')"
+          :description="t('settings.pages.modules.initiative.empathy.description')"
         />
       </div>
     </template>

@@ -19,6 +19,12 @@ export interface AiriRuntimePromptOptions {
    */
   moodLine?: () => string | undefined
   /**
+   * How the character has come to feel about subjects, from her opinions.
+   *
+   * Called per request. Returning `undefined` leaves the prompt as it was.
+   */
+  opinionsLine?: () => string | undefined
+  /**
    * The sample reply that shows the model how to use emotion tokens.
    *
    * Called per request, so the sample follows the character that answers.
@@ -56,6 +62,10 @@ export function useAiriRuntimePrompt(options: AiriRuntimePromptOptions = {}) {
     const moodLine = options.moodLine?.()
     if (moodLine)
       sections.push(moodLine)
+
+    const opinionsLine = options.opinionsLine?.()
+    if (opinionsLine)
+      sections.push(opinionsLine)
 
     return sections.join('\n\n')
   })

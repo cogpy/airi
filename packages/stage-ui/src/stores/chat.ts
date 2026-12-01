@@ -31,9 +31,12 @@ import { getTraceSink, LOCAL_AGENT_ACTOR } from '../composables/use-trace'
 import { useChatVision } from '../composables/vision/use-chat-vision'
 import { useVisionInference } from '../composables/vision/use-vision-inference'
 import { parseActEmotion } from '../libs/affect/act-emotion'
-import { createMoodTracker, socialEventToAffectiveEvent } from '../libs/affect/mood-prompt'
+import { createMoodTracker, emotionToAffectiveEvent, socialEventToAffectiveEvent } from '../libs/affect/mood-prompt'
+import { describeOpinionsForPrompt } from '../libs/affect/opinion-prompt'
+import { contagionEvent, parseUserMood, userMoodConversation } from '../libs/affect/user-mood'
 import { chatAssetIdFrom, inlineConversationAssets, storeChatAttachments } from '../libs/chat-assets'
 import { extractMessageText, isCloudSyncableMessage } from '../libs/chat-sync'
+import { CALLBACKS_CONTEXT_SOURCE_ID, callbacksContextMessage } from '../libs/initiative/callbacks'
 import { parsePlanNote, planNotingConversation } from '../libs/initiative/plan-noting'
 import { heldInsights, insightsContextMessage, reflectionConversation } from '../libs/initiative/reflection'
 import { parseTopicName, topicNamingConversation } from '../libs/initiative/topic-naming'
@@ -277,7 +280,13 @@ export const useChatStore = defineStore('chat', () => {
   const moodLine = shallowRef<string>()
   // The emotion sample follows the character that answers, so it is set for each request.
   const emotionExample = shallowRef<string>()
-  const runtimePrompt = useAiriRuntimePrompt({ moodLine: () => moodLine.value, emotionExample: () => emotionExample.value })
+  const opinionsLine = shallowRef<string>()
+  const runtimePrompt = useAiriRuntimePrompt({ moodLine: () => moodLine.value, opinionsLine: () => opinionsLine.value, emotionExample: () => emotionExample.value })
+  /**
+   * The named subject of the user's last message in each session. Her
+   * feelings while she answers count toward her opinion of it.
+   */
+  const currentSubjects = new Map<string, string>()
   const { t } = useI18n()
   const authStore = useAuthStore()
   const llmStore = useLLM()
@@ -1097,7 +1106,11 @@ export const useChatStore = defineStore('chat', () => {
       (sessionId) => {
         // The tracker is not reactive; refresh its decayed mood for each request.
         moodLine.value = moodTracker.promptLine()
-        emotionExample.value = cardStore.getCard(personaOf(sessionId))?.extensions?.airi?.modules?.prompt?.emotionExample
+        const card = cardStore.getCard(personaOf(sessionId))
+        emotionExample.value = card?.extensions?.airi?.modules?.prompt?.emotionExample
+        opinionsLine.value = card?.extensions?.airi?.modules?.initiative?.opinions
+          ? describeOpinionsForPrompt(initiativeStore.opinionsOf(personaOf(sessionId)))
+          : undefined
         return createRuntimePromptContext(runtimePrompt.value)
       },
       createMinecraftContext,
@@ -1165,12 +1178,16 @@ export const useChatStore = defineStore('chat', () => {
         return
 
       initiativeStore.noteInteraction()
+      // The callbacks belonged to the message she just answered.
+      chatContext.removeContextWriter(CALLBACKS_CONTEXT_SOURCE_ID)
 
       // The emotion the character just chose to display is the best evidence
       // available of how it feels, and costs no extra model call to read.
       const emotion = parseActEmotion(messageText)
-      if (emotion)
+      if (emotion) {
         moodTracker.noteEmotion(emotion.name)
+        noteOpinion(sessionId, emotionToAffectiveEvent(emotion.name).valence)
+      }
 
       const artistry = sessionCard(sessionId)?.extensions?.airi?.modules?.artistry
       if (artistry?.autonomousEnabled && artistry?.autonomousTarget === 'assistant')
@@ -1253,6 +1270,47 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   /**
+   * Puts the older memories that a user message brings back into the context
+   * of the reply, for a card with `initiative.callbacks`. With nothing to bring
+   * back, it removes the last copy, so an older message's memories do not stay.
+   */
+  function offerCallbacks(sessionId: string, remark: string) {
+    const characterId = personaOf(sessionId)
+    const recalled = cardStore.getCard(characterId)?.extensions?.airi?.modules?.initiative?.callbacks
+      ? initiativeStore.recallFor(remark, characterId)
+      : []
+    if (recalled.length === 0) {
+      chatContext.removeContextWriter(CALLBACKS_CONTEXT_SOURCE_ID)
+      return
+    }
+    chatContext.ingestContextMessage(callbacksContextMessage(recalled, Date.now()))
+  }
+
+  /**
+   * Asks the session character's model how a user message feels, and lets a
+   * share of that feeling into her mood. Only reached for cards that opt into
+   * `initiative.empathy`, since it is an extra model call per message.
+   */
+  async function pickUpMood(sessionId: string, remark: string) {
+    const reply = await completeText(sessionId, userMoodConversation(remark))
+    const mood = reply === undefined ? undefined : parseUserMood(reply)
+    if (mood)
+      moodTracker.noteEvent(contagionEvent(emotionToAffectiveEvent(mood)))
+  }
+
+  /**
+   * Counts her feeling toward her opinion of the subject being talked about,
+   * for a card with `initiative.opinions`. Only a named subject counts: a raw
+   * remark never comes up again in the same words.
+   */
+  function noteOpinion(sessionId: string, valence: number) {
+    const characterId = personaOf(sessionId)
+    const subject = currentSubjects.get(sessionId)
+    if (subject !== undefined && cardStore.getCard(characterId)?.extensions?.airi?.modules?.initiative?.opinions)
+      initiativeStore.noteFeeling({ subject, valence, characterId })
+  }
+
+  /**
    * Applies something that happened to her to her mood, for a card with
    * `initiative.socialMood`. Without a session, the selected card decides.
    */
@@ -1321,6 +1379,11 @@ export const useChatStore = defineStore('chat', () => {
     const characterId = personaOf(sessionId)
     initiativeStore.noteUserTurn(Date.now(), characterId)
     const initiative = cardStore.getCard(characterId)?.extensions?.airi?.modules?.initiative
+    // A new message starts a new subject. The name comes back from the model later.
+    currentSubjects.delete(sessionId)
+    offerCallbacks(sessionId, remark)
+    if (initiative?.empathy)
+      void pickUpMood(sessionId, remark).catch(() => {})
     if (initiative?.enabled && initiative.anticipate)
       void notePlan(sessionId, remark).catch(() => {})
     if (!initiative?.enabled || !initiative.nameTopics) {
@@ -1333,8 +1396,10 @@ export const useChatStore = defineStore('chat', () => {
     initiativeStore.noteInteraction(at)
     void nameTopic(sessionId, remark)
       .then((topic) => {
-        if (topic !== undefined)
+        if (topic !== undefined) {
           initiativeStore.recordEpisode({ topic, characterId }, at)
+          currentSubjects.set(sessionId, topic)
+        }
         return reflectIfDue(sessionId)
       })
       .catch(() => {})

@@ -832,6 +832,144 @@ describe('initiative store', () => {
     })
   })
 
+  describe('a card that learns the routine', () => {
+    /** Local time on day `day` of January 2026. */
+    const at = (day: number, hour: number, minute = 0) => new Date(2026, 0, day, hour, minute).getTime()
+
+    /** Six evenings: the user comes at 19:00 and leaves at 23:00. */
+    function learnEvenings(initiative: ReturnType<typeof useInitiativeStore>) {
+      for (let day = 2; day <= 7; day++)
+        initiative.noteReturn(at(day, 19) - at(day - 1, 23), at(day, 19))
+    }
+
+    it('notices an early and a late return', () => {
+      const initiative = useInitiativeStore()
+      initiative.configure({ enabled: true, learnRoutine: true })
+      learnEvenings(initiative)
+
+      initiative.noteReturn(at(8, 14) - at(7, 23), at(8, 14))
+      expect(initiative.arrivalOfReturn()).toMatchObject({ kind: 'early' })
+
+      initiative.noteReturn(at(9, 23, 30) - at(8, 23), at(9, 23, 30))
+      expect(initiative.arrivalOfReturn()).toMatchObject({ kind: 'late' })
+    })
+
+    it('learns nothing from a short break', () => {
+      const initiative = useInitiativeStore()
+      initiative.configure({ enabled: true, learnRoutine: true })
+
+      initiative.noteReturn(30 * MINUTE, at(2, 19))
+
+      expect(initiative.routineOf().arrivals.weight).toBe(0)
+    })
+
+    it('learns nothing for a card that does not ask', () => {
+      const initiative = useInitiativeStore()
+      initiative.configure({ enabled: true })
+      learnEvenings(initiative)
+
+      expect(initiative.routineOf().arrivals.weight).toBe(0)
+      expect(initiative.arrivalOfReturn()).toBeUndefined()
+    })
+
+    it('keeps the routine for the next session', async () => {
+      const first = useInitiativeStore()
+      first.configure({ enabled: true, learnRoutine: true })
+      learnEvenings(first)
+      await nextTick()
+
+      setActivePinia(createPinia())
+      const restarted = useInitiativeStore()
+
+      expect(restarted.routineOf().arrivals.weight).toBeGreaterThan(4)
+    })
+
+    it('remarks on the late hour in a lull, once a night', () => {
+      const initiative = useInitiativeStore()
+      initiative.configure({ enabled: true, learnRoutine: true })
+      learnEvenings(initiative)
+
+      const midnight = at(8, 0)
+      initiative.noteInteraction(midnight - 5 * MINUTE)
+      expect(initiative.poll(midnight)).toMatchObject({ act: true, kind: 'late-night' })
+
+      initiative.noteInteraction(midnight + 30 * MINUTE)
+      expect(initiative.poll(midnight + 40 * MINUTE).act).toBe(false)
+    })
+
+    it('stays quiet about the hour in the afternoon', () => {
+      const initiative = useInitiativeStore()
+      initiative.configure({ enabled: true, learnRoutine: true })
+      learnEvenings(initiative)
+
+      initiative.noteInteraction(at(8, 15) - 5 * MINUTE)
+
+      expect(initiative.poll(at(8, 15)).act).toBe(false)
+    })
+  })
+
+  describe('callbacks', () => {
+    it('brings back an older memory that shares words with a message, then rests it', () => {
+      const initiative = useInitiativeStore()
+      const now = Date.now()
+      initiative.recordEpisode({ topic: 'my cat learned to open doors' }, now - DAY)
+
+      expect(initiative.recallFor('my cat is asleep', undefined, now).map(entry => entry.episode.atomId)).toEqual(['my cat learned to open doors'])
+      // The same memory does not come back on the next message.
+      expect(initiative.recallFor('my cat again', undefined, now + MINUTE)).toEqual([])
+      expect(initiative.recallFor('my cat again', undefined, now + 40 * MINUTE)).toHaveLength(1)
+    })
+
+    it('rehearses a memory that came back', () => {
+      const initiative = useInitiativeStore()
+      const now = Date.now()
+      initiative.recordEpisode({ topic: 'my cat learned to open doors' }, now - DAY)
+
+      initiative.recallFor('my cat is asleep', undefined, now)
+
+      expect(initiative.episodes[0]?.recalledAt).toEqual([now])
+    })
+
+    it('reads the memory of the character it is asked for', () => {
+      const initiative = useInitiativeStore()
+      const now = Date.now()
+      initiative.recordEpisode({ topic: 'my cat learned to open doors', characterId: 'card-b' }, now - DAY)
+
+      expect(initiative.recallFor('my cat is asleep', undefined, now)).toEqual([])
+      expect(initiative.recallFor('my cat is asleep', 'card-b', now)).toHaveLength(1)
+    })
+  })
+
+  describe('opinions', () => {
+    it('forms an opinion from repeated feelings and keeps it', async () => {
+      const first = useInitiativeStore()
+      for (let index = 0; index < 4; index++)
+        first.noteFeeling({ subject: 'minecraft', valence: 0.9, characterId: 'card-a' })
+      await nextTick()
+
+      setActivePinia(createPinia())
+      const restarted = useInitiativeStore()
+
+      expect(restarted.opinionsOf('card-a')).toMatchObject([{ subject: 'minecraft' }])
+      expect(restarted.opinionsOf('card-b')).toEqual([])
+    })
+
+    it('holds no opinion of a subject met once', () => {
+      const initiative = useInitiativeStore()
+
+      initiative.noteFeeling({ subject: 'minecraft', valence: 0.9 })
+
+      expect(initiative.opinionsOf()).toEqual([])
+    })
+
+    it('ignores stored opinions that are not in the stored form', () => {
+      localStorage.setItem('settings/initiative/opinions', JSON.stringify({ default: [{ subject: 3 }] }))
+      const initiative = useInitiativeStore()
+
+      expect(initiative.opinionsOf()).toEqual([])
+    })
+  })
+
   describe('bindToChat', () => {
     it('treats every message as the conversation being live', () => {
       const initiative = useInitiativeStore()

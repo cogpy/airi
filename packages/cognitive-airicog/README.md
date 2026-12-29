@@ -13,8 +13,8 @@ AiriCog provides a suite of building blocks for symbolic, probabilistic, and att
 | **Co-play** | Turn-based games with a partner: rules contract, turn-enforcing session, tic-tac-toe |
 | **ECAN** | Economic Attention Networks for cognitive resource allocation |
 | **PLN** | Probabilistic Logic Networks for uncertain reasoning |
-| **Initiative** | Turn-taking: when to take the floor during a lull or a return, when to give it back, and when to stop answering another agent |
-| **Memory** | What an experience was worth, how firmly it is still held, what resurfaces, the insights drawn from it (reflection), what is coming up (anticipation), when the other party comes and goes (routine), and what a remark brings back (cued recall) |
+| **Initiative** | Turn-taking: when to take the floor during a lull or a return, when to give it back, when to stop answering another agent, and who carries the conversation (floor balance) |
+| **Memory** | What an experience was worth, how firmly it is still held, what resurfaces, the insights drawn from it (reflection), what is coming up (anticipation), when the other party comes and goes (routine), what a remark brings back (cued recall), what the other party usually talks about (expectation), and what she herself wants to do later (intentions) |
 | **Orchestration** | Multi-agent coordination and shared knowledge base |
 | **Ontogenesis** | Self-generating, evolving cognitive kernels |
 
@@ -329,6 +329,53 @@ drops a plan after she asks about it, and sets `lastActivityAt` after a
 suggestion. `activityWeight` is below `musingWeight` by default, so she first
 talks and then suggests something to do.
 
+#### What is ahead, what is expected, and what she wants
+
+Three more inputs come from what she anticipates and wants, not from what was said:
+
+| Input | Effect |
+| --- | --- |
+| `upcoming` | Plans of the other party that have not started. Shortly before one starts, she mentions it (`kind: 'send-off'`). See [Anticipation](#anticipation-what-is-coming-up). |
+| `expected` | Subjects the other party usually brings up and has not yet. She asks about one (`kind: 'expected'`). See [Expectation](#expectation-what-the-other-party-usually-talks-about). |
+| `intentions` | Things she decided she wants to do. She acts on one (`kind: 'intention'`). See [Intentions](#intentions-what-she-wants-to-do-later). |
+
+The caller marks a plan after she mentions it, notes a subject as asked, and
+drops an intention after she acts on it.
+
+`pace` multiplies her tempo from outside her mood. Above `1`, a silence
+presses on her sooner. See [Floor balance](#floor-balance-who-carries-the-conversation).
+
+### Floor balance (who carries the conversation)
+
+Initiative decides whether to speak in a silence. The floor balance reads who
+carries the conversation while it runs:
+
+```ts
+import { createFloorBalance, floorStance, noteTurn, turnEffort } from '@proj-airi/cognitive-airicog/initiative'
+
+let balance = createFloorBalance()
+balance = noteTurn(balance, { speaker: 'other', effort: turnEffort('ok') })
+balance = noteTurn(balance, { speaker: 'self', effort: turnEffort('That sounds like a lot to take in at once.') })
+balance = noteTurn(balance, { speaker: 'other', effort: turnEffort('yeah') })
+
+const stance = floorStance(balance)
+console.info(stance.stance, stance.pace)
+```
+
+The effort of a turn is its length, saturating, plus a bonus for a question.
+A question is effort because it hands the other side something to do. The
+module keeps a running effort for each side.
+
+| Stance | When | `pace` |
+| --- | --- | --- |
+| `lead` | The other party's running effort is below `leadBelow`. The conversation rests on her. | `leadPace`, 1.5 |
+| `follow` | It is above `followAbove`. They drive. | `followPace`, 0.7 |
+| `balanced` | Neither, or fewer turns than `minConfidence` needs. | 1 |
+
+Give `pace` to `decideInitiative`, and she speaks up sooner while she leads.
+The stance also carries `share`, her part of the effort, so a caller can tell
+a short answer to a long turn of hers from a short answer to a short one.
+
 ### Yielding (giving the floor back)
 
 Turn-taking has two halves. `decideInitiative` takes the floor; `decideYield`
@@ -550,6 +597,35 @@ after it starts. Then it starts at 1 and decays as `exp(-t / askWindowMs)`.
 `createAnticipation` refuses a time that is not ahead, is not finite, or is
 further out than `maxHorizonHours`.
 
+The time before the plan has its own moment. `asUpcomingPlans` offers the
+plans still ahead as `upcoming`, and she mentions one shortly before it starts:
+
+```ts
+import { decideInitiative } from '@proj-airi/cognitive-airicog/initiative'
+import { asUpcomingPlans, createAnticipation, markSentOff } from '@proj-airi/cognitive-airicog/memory'
+
+const notedAt = Date.now()
+const interview = createAnticipation({ id: 'plan-1', what: 'job interview', hoursFromNow: 20 }, notedAt)
+let anticipations = interview ? [interview] : []
+
+const shortlyBefore = notedAt + 19 * 3_600_000
+const decision = decideInitiative({
+  now: shortlyBefore,
+  lastInteractionAt: shortlyBefore - 600_000,
+  candidates: [],
+  upcoming: asUpcomingPlans(anticipations, shortlyBefore),
+})
+
+if (decision.act && decision.kind === 'send-off')
+  anticipations = anticipations.map(plan => plan.id === decision.planId ? markSentOff(plan, shortlyBefore) : plan)
+```
+
+The aptness of a send-off is `exp(-timeLeft / leadMs)`, times a term that
+grows from 0 after the plan was noted, because she answered it then. It is
+zero once the plan has started, and after she mentioned it once. A plan she
+sent off stays for the check-in. `nextUpcoming` finds the next plan within a
+horizon, for a moment that is a send-off anyway, such as a good night.
+
 #### Routine (when the other party comes and goes)
 
 Anticipation of the other party, not only of their plans. Each habit is a
@@ -606,6 +682,82 @@ Terms are words of three or more letters for spaced scripts, and character
 pairs for Chinese, Japanese, and Korean. It is a heuristic: it finds the same
 words, not the same meaning. Memories younger than `minAgeMs` are the current
 thread and do not come back.
+
+#### Expectation (what the other party usually talks about)
+
+Routine learns when the other party comes and goes. Expectation learns what
+they talk about. A subject has a share: the weighted fraction of the days
+with a conversation on which it came up.
+
+```ts
+import { createSubjectHabits, missingSubjects, noteSubject, subjectSurprise } from '@proj-airi/cognitive-airicog/memory'
+
+let habits = createSubjectHabits()
+// The caller counts days, for example local calendar days.
+for (let day = 1; day <= 10; day += 1)
+  habits = noteSubject(habits, 'work', day)
+
+// Ask before the subject is noted.
+console.info(subjectSurprise(habits, 'chess', 11).surprise)
+
+habits = noteSubject(habits, 'chess', 11)
+habits = noteSubject(habits, 'dinner', 11)
+console.info(missingSubjects(habits, 11).map(entry => entry.subject))
+```
+
+Two things follow from an expectation:
+
+- **Surprise** is `(1 - probability) * evidence`. For a subject that came up
+  before, the probability is its share of past days. For a new subject, it is
+  the running share of subjects that were new. So a new subject surprises her
+  from someone who repeats their subjects, and not from someone who brings a
+  new one each time.
+- **Absence**: `missingSubjects` gives the subjects of most days that have not
+  come up today, as `expected` for `decideInitiative`. Nothing is missing
+  before something was said today. After she asks, `noteAsked` keeps her from
+  asking about another one that day.
+
+Evidence grows with the days she has seen, `1 - exp(-days / evidenceScale)`,
+so she expects nothing and is surprised by nothing in the first days.
+
+#### Intentions (what she wants to do later)
+
+A reflection is what she came to understand. An intention is what she then
+wants to do about it: a question to ask, something to tell. It is hers, and
+nobody asked for it.
+
+```ts
+import { decideInitiative } from '@proj-airi/cognitive-airicog/initiative'
+import { asInitiativeIntentions, formIntentions, holdIntentions, intentionPrompt, parseIntentions } from '@proj-airi/cognitive-airicog/memory'
+
+const prompt = intentionPrompt(
+  [{ id: 'e1', atomId: 'my sister moved to Lisbon', at: Date.now(), salience: 0.6 }],
+  episode => episode.atomId,
+  { characterName: 'Airi' },
+)
+console.info(prompt)
+
+// A caller sends the prompt to a model. This stands in for its reply.
+const reply = 'I want to ask how their sister likes Lisbon.'
+const formedAt = Date.now()
+const held = holdIntentions([], formIntentions(parseIntentions(reply), formedAt))
+
+const later = formedAt + 20 * 60_000
+const decision = decideInitiative({
+  now: later,
+  lastInteractionAt: later - 600_000,
+  candidates: [],
+  intentions: asInitiativeIntentions(held, later),
+})
+
+if (decision.act && decision.kind === 'intention')
+  console.info('act on', decision.what)
+```
+
+How ready she is to act is ripening times fading:
+`(1 - exp(-age / ripenMs)) * exp(-age / lifeMs)`. It rises within minutes, so
+she does not say it in the same breath in which she formed it, and it falls
+over days. `shouldRetainIntention` drops one that faded.
 
 ### Affect (mood between turns)
 

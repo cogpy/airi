@@ -3,7 +3,7 @@ import type { Anticipation } from './anticipation'
 import { describe, expect, it } from 'vitest'
 
 import { decideInitiative } from '../initiative/initiative'
-import { anticipationSalience, asInitiativePlans, createAnticipation, createDefaultAnticipationConfig, shouldRetainAnticipation } from './anticipation'
+import { anticipationImminence, anticipationSalience, asInitiativePlans, asUpcomingPlans, createAnticipation, createDefaultAnticipationConfig, markSentOff, nextUpcoming, shouldRetainAnticipation } from './anticipation'
 
 const HOUR = 3_600_000
 const NOW = 10_000_000
@@ -87,5 +87,92 @@ describe('asInitiativePlans', () => {
     expect(decideInitiative({ now: before, lastInteractionAt: before - 600_000, candidates: [], plans: asInitiativePlans([anticipation], before) }).act).toBe(false)
     expect(decideInitiative({ now: after, lastInteractionAt: after - 600_000, candidates: [], plans: asInitiativePlans([anticipation], after) }))
       .toMatchObject({ act: true, kind: 'check-in', planId: 'plan-1', what: 'job interview' })
+  })
+})
+
+describe('anticipationImminence', () => {
+  it('grows as the start comes near', () => {
+    const dayAhead = anticipationImminence(planDueAt(NOW + 24 * HOUR), NOW)
+    const hoursAhead = anticipationImminence(planDueAt(NOW + 3 * HOUR), NOW)
+    const soon = anticipationImminence(planDueAt(NOW + HOUR / 4), NOW)
+
+    expect(dayAhead).toBeLessThan(0.01)
+    expect(hoursAhead).toBeCloseTo(Math.exp(-1), 2)
+    expect(soon).toBeGreaterThan(0.9)
+  })
+
+  it('is zero once the plan has started', () => {
+    expect(anticipationImminence(planDueAt(NOW), NOW)).toBe(0)
+    expect(anticipationImminence(planDueAt(NOW - HOUR), NOW)).toBe(0)
+  })
+
+  it('is low right after she was told', () => {
+    const justTold: Anticipation = { id: 'plan-1', what: 'job interview', dueAt: NOW + HOUR, notedAt: NOW - 60_000 }
+    const toldEarlier: Anticipation = { ...justTold, notedAt: NOW - 3 * HOUR }
+
+    expect(anticipationImminence(justTold, NOW)).toBeLessThan(0.05)
+    expect(anticipationImminence(toldEarlier, NOW)).toBeGreaterThan(0.7)
+  })
+
+  it('is zero after she mentioned it once', () => {
+    expect(anticipationImminence(markSentOff(planDueAt(NOW + HOUR), NOW - 1000), NOW)).toBe(0)
+  })
+})
+
+describe('asUpcomingPlans', () => {
+  it('offers only the plans still ahead, with the time left', () => {
+    const plans = asUpcomingPlans([
+      { ...planDueAt(NOW + 2 * HOUR), id: 'ahead' },
+      { ...planDueAt(NOW - 2 * HOUR), id: 'over' },
+    ], NOW)
+
+    expect(plans.map(plan => plan.id)).toEqual(['ahead'])
+    expect(plans[0]?.dueInMs).toBe(2 * HOUR)
+  })
+
+  it('feeds a send-off shortly before the plan, then a check-in after it', () => {
+    const noted = createAnticipation({ id: 'plan-1', what: 'job interview', hoursFromNow: 20 }, NOW)
+    if (!noted)
+      throw new Error('the plan was not noted')
+
+    const quiet = (now: number, plan: Anticipation) => decideInitiative({
+      now,
+      lastInteractionAt: now - 600_000,
+      candidates: [],
+      upcoming: asUpcomingPlans([plan], now),
+      plans: asInitiativePlans([plan], now),
+    })
+    const farAhead = NOW + 2 * HOUR
+    const shortlyBefore = NOW + 19 * HOUR
+    const after = NOW + 22 * HOUR
+
+    expect(quiet(farAhead, noted).act).toBe(false)
+    expect(quiet(shortlyBefore, noted)).toMatchObject({ act: true, kind: 'send-off', planId: 'plan-1', dueInMs: HOUR })
+    // She mentions it once, and the plan stays for the check-in.
+    const sentOff = markSentOff(noted, shortlyBefore)
+    expect(quiet(shortlyBefore + 60_000, sentOff).act).toBe(false)
+    expect(quiet(after, sentOff)).toMatchObject({ act: true, kind: 'check-in', planId: 'plan-1' })
+  })
+})
+
+describe('nextUpcoming', () => {
+  it('finds the plan that starts first within the horizon', () => {
+    const plans = [
+      { ...planDueAt(NOW + 30 * HOUR), id: 'day-after' },
+      { ...planDueAt(NOW + 9 * HOUR), id: 'tomorrow-morning' },
+      { ...planDueAt(NOW + 14 * HOUR), id: 'tomorrow-noon' },
+    ]
+
+    expect(nextUpcoming(plans, NOW, 24 * HOUR)?.id).toBe('tomorrow-morning')
+  })
+
+  it('skips plans that started, are past the horizon, or were mentioned', () => {
+    const plans = [
+      { ...planDueAt(NOW - HOUR), id: 'started' },
+      { ...planDueAt(NOW + 30 * HOUR), id: 'far' },
+      markSentOff({ ...planDueAt(NOW + 9 * HOUR), id: 'mentioned' }, NOW - HOUR),
+    ]
+
+    expect(nextUpcoming(plans, NOW, 24 * HOUR)).toBeUndefined()
   })
 })

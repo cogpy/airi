@@ -49,6 +49,10 @@ const learnRoutine = cardSetting('learnRoutine', false)
 const callbacks = cardSetting('callbacks', false)
 const opinions = cardSetting('opinions', false)
 const empathy = cardSetting('empathy', false)
+const lookForward = cardSetting('lookForward', false)
+const expectSubjects = cardSetting('expectSubjects', false)
+const leadOrFollow = cardSetting('leadOrFollow', false)
+const intend = cardSetting('intend', false)
 
 /**
  * Turning the setting off also deletes what the character kept on this
@@ -185,6 +189,26 @@ const percent = new Intl.NumberFormat(undefined, { style: 'percent', maximumFrac
           v-model="empathy"
           :label="t('settings.pages.modules.initiative.empathy.label')"
           :description="t('settings.pages.modules.initiative.empathy.description')"
+        />
+        <FieldCheckbox
+          v-model="lookForward"
+          :label="t('settings.pages.modules.initiative.look-forward.label')"
+          :description="t('settings.pages.modules.initiative.look-forward.description')"
+        />
+        <FieldCheckbox
+          v-model="expectSubjects"
+          :label="t('settings.pages.modules.initiative.expect-subjects.label')"
+          :description="t('settings.pages.modules.initiative.expect-subjects.description')"
+        />
+        <FieldCheckbox
+          v-model="leadOrFollow"
+          :label="t('settings.pages.modules.initiative.lead-or-follow.label')"
+          :description="t('settings.pages.modules.initiative.lead-or-follow.description')"
+        />
+        <FieldCheckbox
+          v-model="intend"
+          :label="t('settings.pages.modules.initiative.intend.label')"
+          :description="t('settings.pages.modules.initiative.intend.description')"
         />
       </div>
     </template>

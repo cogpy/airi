@@ -970,6 +970,334 @@ describe('initiative store', () => {
     })
   })
 
+  describe('a card that looks forward to plans', () => {
+    it('mentions a plan shortly before it starts, once, and still asks how it went', () => {
+      const initiative = useInitiativeStore()
+      const now = Date.now()
+
+      initiative.configure({ enabled: true, anticipate: true, lookForward: true })
+      initiative.notePlan({ what: 'job interview', hoursFromNow: 20 }, now)
+
+      // Far ahead: a lull gives her nothing to mention yet.
+      initiative.noteInteraction(now + 2 * HOUR)
+      expect(initiative.poll(now + 2 * HOUR + 10 * MINUTE).act).toBe(false)
+
+      initiative.noteInteraction(now + 19 * HOUR)
+      expect(initiative.poll(now + 19 * HOUR + 10 * MINUTE)).toMatchObject({ act: true, kind: 'send-off', what: 'job interview' })
+      expect(initiative.plansOf()[0]?.sentOffAt).toBe(now + 19 * HOUR + 10 * MINUTE)
+      // She mentions it once.
+      expect(initiative.poll(now + 19 * HOUR + 30 * MINUTE).act).toBe(false)
+
+      initiative.noteInteraction(now + 22 * HOUR)
+      expect(initiative.poll(now + 22 * HOUR + 10 * MINUTE)).toMatchObject({ act: true, kind: 'check-in', what: 'job interview' })
+    })
+
+    it('does not wait for an answer to a send-off', () => {
+      const initiative = useInitiativeStore()
+      const now = Date.now()
+      const outcomes: string[] = []
+      initiative.onOutcome(outcome => outcomes.push(outcome))
+
+      initiative.configure({ enabled: true, anticipate: true, lookForward: true, followUp: true })
+      initiative.notePlan({ what: 'job interview', hoursFromNow: 20 }, now)
+      initiative.noteInteraction(now + 19 * HOUR)
+      initiative.poll(now + 19 * HOUR + 10 * MINUTE)
+
+      // The user left for the interview. She is not ignored, and she does not follow up.
+      expect(initiative.poll(now + 19 * HOUR + 20 * MINUTE).act).toBe(false)
+      expect(outcomes).toEqual([])
+    })
+
+    it('does not mention it for a card that does not ask for it', () => {
+      const initiative = useInitiativeStore()
+      const now = Date.now()
+
+      initiative.configure({ enabled: true, anticipate: true })
+      initiative.notePlan({ what: 'job interview', hoursFromNow: 20 }, now)
+      initiative.noteInteraction(now + 19 * HOUR)
+
+      expect(initiative.poll(now + 19 * HOUR + 10 * MINUTE).act).toBe(false)
+    })
+
+    /** Local time on day `day` of January 2026. */
+    const at = (day: number, hour: number, minute = 0) => new Date(2026, 0, day, hour, minute).getTime()
+
+    /**
+     * A store that learned six evenings, 19:00 to 23:00, and was then told
+     * about a dentist the next morning and a concert days later. It is
+     * midnight, past the usual time to leave.
+     */
+    function atMidnightWithPlans(settings: Parameters<ReturnType<typeof useInitiativeStore>['configure']>[0]) {
+      const initiative = useInitiativeStore()
+      initiative.configure(settings)
+      for (let day = 2; day <= 7; day++)
+        initiative.noteReturn(at(day, 19) - at(day - 1, 23), at(day, 19))
+      initiative.notePlan({ what: 'dentist', hoursFromNow: 12 }, at(7, 21))
+      initiative.notePlan({ what: 'concert', hoursFromNow: 60 }, at(7, 21))
+      initiative.noteInteraction(at(8, 0) - 5 * MINUTE)
+      return initiative
+    }
+
+    it('offers the next plan at a good night, and counts that as her send-off', () => {
+      const initiative = atMidnightWithPlans({ enabled: true, learnRoutine: true, anticipate: true, lookForward: true })
+
+      expect(initiative.poll(at(8, 0))).toMatchObject({ act: true, kind: 'late-night' })
+      // The concert is more than a day ahead.
+      expect(initiative.planOfGoodNight()).toEqual({ what: 'dentist', dueInMs: 9 * HOUR })
+      expect(initiative.plansOf().map(plan => plan.sentOffAt)).toEqual([at(8, 0), undefined])
+    })
+
+    it('offers no plan at a good night without the setting', () => {
+      const initiative = atMidnightWithPlans({ enabled: true, learnRoutine: true, anticipate: true })
+
+      expect(initiative.poll(at(8, 0))).toMatchObject({ act: true, kind: 'late-night' })
+      expect(initiative.planOfGoodNight()).toBeUndefined()
+      expect(initiative.plansOf().map(plan => plan.sentOffAt)).toEqual([undefined, undefined])
+    })
+  })
+
+  describe('a card that learns the usual subjects', () => {
+    /** Local time on day `day` of January 2026. */
+    const at = (day: number, hour: number, minute = 0) => new Date(2026, 0, day, hour, minute).getTime()
+
+    /** Ten evenings on which the user talked about work and about the cat. */
+    function learnSubjects(initiative: ReturnType<typeof useInitiativeStore>) {
+      for (let day = 2; day <= 11; day++) {
+        initiative.noteSubject({ subject: 'work' }, at(day, 20))
+        initiative.noteSubject({ subject: 'the cat' }, at(day, 20, 5))
+      }
+    }
+
+    it('is surprised by a subject the user does not usually bring up', () => {
+      const initiative = useInitiativeStore()
+      learnSubjects(initiative)
+
+      expect(initiative.noteSubject({ subject: 'work' }, at(12, 20))).toBe(0)
+      const surprise = initiative.noteSubject({ subject: 'chess' }, at(12, 20, 5))
+
+      expect(surprise).toBeGreaterThan(0.5)
+      expect(initiative.surpriseOf('chess')).toBe(surprise)
+      expect(initiative.surpriseOf('work')).toBe(0)
+    })
+
+    it('is not surprised before she knows the user', () => {
+      const initiative = useInitiativeStore()
+
+      initiative.noteSubject({ subject: 'work' }, at(2, 20))
+
+      expect(initiative.noteSubject({ subject: 'chess' }, at(3, 20))).toBeLessThan(0.25)
+      expect(initiative.surpriseOf('chess')).toBe(0)
+    })
+
+    it('asks about a usual subject that has not come up, once a day', () => {
+      const initiative = useInitiativeStore()
+      initiative.configure({ enabled: true, expectSubjects: true })
+      learnSubjects(initiative)
+
+      initiative.noteSubject({ subject: 'the cat' }, at(12, 20))
+      initiative.noteSubject({ subject: 'dinner' }, at(12, 20, 1))
+      initiative.noteInteraction(at(12, 20, 1))
+      expect(initiative.poll(at(12, 20, 11))).toMatchObject({ act: true, kind: 'expected', topicAtomId: 'work' })
+
+      // An hour later the subject is fresh again, but she asked today.
+      initiative.noteInteraction(at(12, 21, 30))
+      expect(initiative.poll(at(12, 21, 40)).act).toBe(false)
+
+      initiative.noteSubject({ subject: 'the cat' }, at(13, 20))
+      initiative.noteSubject({ subject: 'dinner' }, at(13, 20, 1))
+      initiative.noteInteraction(at(13, 20, 1))
+      expect(initiative.poll(at(13, 20, 11))).toMatchObject({ act: true, kind: 'expected', topicAtomId: 'work' })
+    })
+
+    it('finds nothing missing before the user said anything today', () => {
+      const initiative = useInitiativeStore()
+      initiative.configure({ enabled: true, expectSubjects: true })
+      learnSubjects(initiative)
+
+      initiative.noteInteraction(at(12, 20))
+
+      expect(initiative.poll(at(12, 20, 10)).act).toBe(false)
+    })
+
+    it('does not ask for a card that does not ask for it', () => {
+      const initiative = useInitiativeStore()
+      initiative.configure({ enabled: true })
+      learnSubjects(initiative)
+
+      initiative.noteSubject({ subject: 'the cat' }, at(12, 20))
+      initiative.noteSubject({ subject: 'dinner' }, at(12, 20, 1))
+      initiative.noteInteraction(at(12, 20, 1))
+
+      expect(initiative.poll(at(12, 20, 11)).act).toBe(false)
+    })
+
+    it('counts a talk that runs past midnight as one day', () => {
+      const initiative = useInitiativeStore()
+
+      initiative.noteSubject({ subject: 'work' }, at(2, 23))
+      initiative.noteSubject({ subject: 'the cat' }, at(3, 1))
+      expect(initiative.subjectHabitsOf().days).toBe(1)
+
+      initiative.noteSubject({ subject: 'work' }, at(3, 20))
+      expect(initiative.subjectHabitsOf().days).toBeGreaterThan(1)
+    })
+
+    it('keeps the habits for the next session, for each character apart', async () => {
+      const first = useInitiativeStore()
+      learnSubjects(first)
+      await nextTick()
+
+      setActivePinia(createPinia())
+      const restarted = useInitiativeStore()
+
+      expect(restarted.subjectHabitsOf().days).toBeGreaterThan(5)
+      expect(restarted.subjectHabitsOf('card-b').days).toBe(0)
+    })
+
+    it('ignores stored habits that are not in the stored form', () => {
+      localStorage.setItem('settings/initiative/subject-habits', JSON.stringify({ default: { days: 'many' } }))
+      const initiative = useInitiativeStore()
+
+      expect(initiative.subjectHabitsOf()).toEqual({ days: 0, novelty: 1, subjects: [] })
+    })
+  })
+
+  describe('a card that forms intentions', () => {
+    it('acts on an intention in a later lull, once', () => {
+      const initiative = useInitiativeStore()
+      const now = Date.now()
+
+      initiative.configure({ enabled: true, intend: true })
+      initiative.recordIntentions(['I want to ask about their sister.'], now)
+
+      // Just formed: she does not say it in the same breath.
+      initiative.noteInteraction(now)
+      expect(initiative.poll(now + MINUTE).act).toBe(false)
+
+      initiative.noteInteraction(now + 20 * MINUTE)
+      expect(initiative.poll(now + 30 * MINUTE)).toMatchObject({ act: true, kind: 'intention', what: 'I want to ask about their sister.' })
+      expect(initiative.intentionsOf()).toEqual([])
+    })
+
+    it('does not act on one for a card that does not ask for it', () => {
+      const initiative = useInitiativeStore()
+      const now = Date.now()
+
+      initiative.configure({ enabled: true })
+      initiative.recordIntentions(['I want to ask about their sister.'], now)
+      initiative.noteInteraction(now + 20 * MINUTE)
+
+      expect(initiative.poll(now + 30 * MINUTE).act).toBe(false)
+    })
+
+    it('keeps an intention for the character it belongs to', () => {
+      const initiative = useInitiativeStore()
+
+      initiative.recordIntentions(['I want to ask about their sister.'], Date.now(), 'card-b')
+
+      expect(initiative.intentionsOf()).toEqual([])
+      expect(initiative.intentionsOf('card-b')).toHaveLength(1)
+    })
+
+    it('keeps intentions for the next session, for a card that keeps memory', async () => {
+      const first = useInitiativeStore()
+      first.configure({ enabled: true, intend: true, keepMemory: true })
+      first.recordIntentions(['I want to ask about their sister.'], Date.now())
+      await nextTick()
+
+      setActivePinia(createPinia())
+      const restarted = useInitiativeStore()
+      restarted.configure({ enabled: true, intend: true, keepMemory: true })
+
+      expect(restarted.intentionsOf().map(intention => intention.what)).toEqual(['I want to ask about their sister.'])
+    })
+
+    it('holds intentions for the session only, for a card that keeps no memory', async () => {
+      const first = useInitiativeStore()
+      first.configure({ enabled: true, intend: true })
+      first.recordIntentions(['I want to ask about their sister.'], Date.now())
+      await nextTick()
+
+      setActivePinia(createPinia())
+      const restarted = useInitiativeStore()
+      restarted.configure({ enabled: true, intend: true })
+
+      expect(restarted.intentionsOf()).toEqual([])
+    })
+
+    it('lets go of an intention that faded', () => {
+      const initiative = useInitiativeStore()
+      const now = Date.now()
+
+      initiative.recordIntentions(['I want to ask about their sister.'], now)
+      initiative.forget(now + 30 * DAY)
+
+      expect(initiative.intentionsOf()).toEqual([])
+    })
+  })
+
+  describe('a card that leads or follows', () => {
+    const LONG = 'So today the whole team got pulled into a meeting about the migration, and nobody had read the plan.'
+
+    /** A store whose user answered briefly twice, with a subject on her mind from `now`. */
+    function afterBriefAnswers(settings: Parameters<ReturnType<typeof useInitiativeStore>['configure']>[0], now: number) {
+      setActivePinia(createPinia())
+      const initiative = useInitiativeStore()
+      initiative.configure(settings)
+      initiative.remember({ topic: 'the trip', salience: 0.6 }, now)
+      initiative.noteTurnEffort({ speaker: 'other', text: 'ok' })
+      initiative.noteTurnEffort({ speaker: 'self', text: 'That sounds like a lot to take in at once.' })
+      initiative.noteTurnEffort({ speaker: 'other', text: 'yeah' })
+      return initiative
+    }
+
+    it('leads once the user keeps answering briefly', () => {
+      const initiative = useInitiativeStore()
+
+      expect(initiative.noteTurnEffort({ speaker: 'other', text: 'ok' }).stance).toBe('balanced')
+      initiative.noteTurnEffort({ speaker: 'self', text: 'That sounds like a lot to take in at once.' })
+
+      expect(initiative.noteTurnEffort({ speaker: 'other', text: 'yeah' }).stance).toBe('lead')
+      expect(initiative.stanceOf().stance).toBe('lead')
+    })
+
+    it('follows while the user drives', () => {
+      const initiative = useInitiativeStore()
+
+      initiative.noteTurnEffort({ speaker: 'other', text: LONG })
+      initiative.noteTurnEffort({ speaker: 'other', text: LONG })
+
+      expect(initiative.stanceOf().stance).toBe('follow')
+    })
+
+    it('speaks up sooner while she leads', () => {
+      const now = Date.now()
+
+      // After 20 seconds the silence does not press enough at her usual pace.
+      expect(afterBriefAnswers({ enabled: true }, now).poll(now + 20_000).act).toBe(false)
+      expect(afterBriefAnswers({ enabled: true, leadOrFollow: true }, now).poll(now + 20_000)).toMatchObject({ act: true, kind: 'topic', tempo: 1.5 })
+    })
+
+    it('starts over after the user was away', () => {
+      const now = Date.now()
+      const initiative = afterBriefAnswers({ enabled: true, leadOrFollow: true }, now)
+
+      initiative.noteReturn(HOUR, now + HOUR)
+
+      expect(initiative.stanceOf()).toMatchObject({ stance: 'balanced', confidence: 0 })
+    })
+
+    it('reads each character apart', () => {
+      const initiative = useInitiativeStore()
+
+      initiative.noteTurnEffort({ speaker: 'other', text: 'ok', characterId: 'card-b' })
+      initiative.noteTurnEffort({ speaker: 'other', text: 'yeah', characterId: 'card-b' })
+
+      expect(initiative.stanceOf('card-b').stance).toBe('lead')
+      expect(initiative.stanceOf().stance).toBe('balanced')
+    })
+  })
+
   describe('bindToChat', () => {
     it('treats every message as the conversation being live', () => {
       const initiative = useInitiativeStore()

@@ -1,13 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { Emotion } from '../../constants/emotions'
-import {
-  createMoodTracker,
-  describeMoodForPrompt,
-  emotionToAffectiveEvent,
-  INTERRUPTED_AFFECT,
-  socialEventToAffectiveEvent,
-} from './mood-prompt'
+import { createMoodTracker, describeMoodForPrompt, emotionToAffectiveEvent, INTERRUPTED_AFFECT, socialEventToAffectiveEvent, surpriseEvent } from './mood-prompt'
 
 const NOW = 1_000_000
 
@@ -218,5 +212,45 @@ describe('socialEventToAffectiveEvent', () => {
 
   it('uses the pull of being talked over for an interruption', () => {
     expect(socialEventToAffectiveEvent('interrupted')).toBe(INTERRUPTED_AFFECT)
+  })
+})
+
+describe('surpriseEvent', () => {
+  const calm = { valence: -0.2, arousal: 0.3 }
+
+  it('rouses her in step with the surprise, and leaves how pleasant she feels', () => {
+    expect(surpriseEvent(0.5, calm).arousal).toBeCloseTo(0.6)
+    expect(surpriseEvent(1, calm).arousal).toBeCloseTo(0.9)
+    expect(surpriseEvent(1, calm).valence).toBe(-0.2)
+  })
+
+  it('leaves her mood alone when nothing was a surprise', () => {
+    const tracker = createMoodTracker({ now: () => NOW })
+    tracker.noteEmotion(Emotion.Sad)
+    const before = tracker.current()
+
+    tracker.noteEvent(surpriseEvent(0, before))
+
+    expect(tracker.current().arousal).toBe(before.arousal)
+    expect(tracker.current().valence).toBe(before.valence)
+  })
+
+  it('raises the arousal of her mood for a surprise', () => {
+    const tracker = createMoodTracker({ now: () => NOW })
+    const before = tracker.current()
+
+    tracker.noteEvent(surpriseEvent(0.8, before))
+
+    expect(tracker.current().arousal).toBeGreaterThan(before.arousal)
+    expect(tracker.current().valence).toBe(before.valence)
+  })
+
+  it('does not calm a mood that is already more roused', () => {
+    expect(surpriseEvent(1, { valence: 0, arousal: 0.95 }).arousal).toBe(0.95)
+  })
+
+  it('reads a value outside 0 to 1, or not a number, as its nearest bound', () => {
+    expect(surpriseEvent(9, calm)).toEqual(surpriseEvent(1, calm))
+    expect(surpriseEvent(Number.NaN, calm)).toEqual(surpriseEvent(0, calm))
   })
 })

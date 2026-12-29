@@ -13,7 +13,7 @@ import type { ToolCallRerunPayload } from './tool-call-rerun'
 import { errorMessageFrom } from '@moeru/std'
 import { decodeBase64 } from '@moeru/std/base64'
 import { fileSource } from '@proj-airi/audio/encoding'
-import { decideReflection, parseReflection, reflectionEpisodes, reflectionPrompt } from '@proj-airi/cognitive-airicog/memory'
+import { decideReflection, intentionPrompt, parseIntentions, parseReflection, reflectionEpisodes, reflectionPrompt } from '@proj-airi/cognitive-airicog/memory'
 import { createChatOrchestratorRuntime, isBackgroundRecipe, matchKeywordRecipes, renderConversationPreview, streamFrom } from '@proj-airi/core-agent'
 import { supportsResponsesAudioInputEndpoint } from '@proj-airi/provider-inference'
 import { ATTR_GEN_AI_AGENT_ID, ATTR_GEN_AI_CONVERSATION_ID, ATTR_GEN_AI_OPERATION_NAME, ATTR_GEN_AI_PROVIDER_NAME, ATTR_GEN_AI_REQUEST_MODEL, ATTR_GEN_AI_TOOL_CALL_ARGUMENTS, ATTR_GEN_AI_TOOL_CALL_ID, ATTR_GEN_AI_TOOL_CALL_RESULT, ATTR_GEN_AI_TOOL_NAME, beginSpan, TraceLinkRelations, trackPath } from '@proj-airi/trace-kit'
@@ -31,12 +31,14 @@ import { getTraceSink, LOCAL_AGENT_ACTOR } from '../composables/use-trace'
 import { useChatVision } from '../composables/vision/use-chat-vision'
 import { useVisionInference } from '../composables/vision/use-vision-inference'
 import { parseActEmotion } from '../libs/affect/act-emotion'
-import { createMoodTracker, emotionToAffectiveEvent, socialEventToAffectiveEvent } from '../libs/affect/mood-prompt'
+import { createMoodTracker, emotionToAffectiveEvent, socialEventToAffectiveEvent, surpriseEvent } from '../libs/affect/mood-prompt'
 import { describeOpinionsForPrompt } from '../libs/affect/opinion-prompt'
 import { contagionEvent, parseUserMood, userMoodConversation } from '../libs/affect/user-mood'
 import { chatAssetIdFrom, inlineConversationAssets, storeChatAttachments } from '../libs/chat-assets'
 import { extractMessageText, isCloudSyncableMessage } from '../libs/chat-sync'
 import { CALLBACKS_CONTEXT_SOURCE_ID, callbacksContextMessage } from '../libs/initiative/callbacks'
+import { salienceWithSurprise } from '../libs/initiative/expectation'
+import { FLOOR_STANCE_CONTEXT_SOURCE_ID, floorStanceContextMessage, spokenText } from '../libs/initiative/floor-stance'
 import { parsePlanNote, planNotingConversation } from '../libs/initiative/plan-noting'
 import { heldInsights, insightsContextMessage, reflectionConversation } from '../libs/initiative/reflection'
 import { parseTopicName, topicNamingConversation } from '../libs/initiative/topic-naming'
@@ -1180,6 +1182,9 @@ export const useChatStore = defineStore('chat', () => {
       initiativeStore.noteInteraction()
       // The callbacks belonged to the message she just answered.
       chatContext.removeContextWriter(CALLBACKS_CONTEXT_SOURCE_ID)
+      // Her reply is her side of who carries the conversation.
+      if (sessionCard(sessionId)?.extensions?.airi?.modules?.initiative?.leadOrFollow)
+        initiativeStore.noteTurnEffort({ speaker: 'self', text: spokenText(messageText), characterId: personaOf(sessionId) })
 
       // The emotion the character just chose to display is the best evidence
       // available of how it feels, and costs no extra model call to read.
@@ -1287,6 +1292,23 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   /**
+   * Counts a user message toward who carries the conversation, and puts the
+   * result into the context of the reply, for a card with
+   * `initiative.leadOrFollow`. A balanced conversation needs no note, so the
+   * last copy is removed.
+   */
+  function offerStance(sessionId: string, remark: string) {
+    const characterId = personaOf(sessionId)
+    const stance = cardStore.getCard(characterId)?.extensions?.airi?.modules?.initiative?.leadOrFollow
+      ? floorStanceContextMessage(initiativeStore.noteTurnEffort({ speaker: 'other', text: remark, characterId }), Date.now())
+      : undefined
+    if (stance)
+      chatContext.ingestContextMessage(stance)
+    else
+      chatContext.removeContextWriter(FLOOR_STANCE_CONTEXT_SOURCE_ID)
+  }
+
+  /**
    * Asks the session character's model how a user message feels, and lets a
    * share of that feeling into her mood. Only reached for cards that opt into
    * `initiative.empathy`, since it is an extra model call per message.
@@ -1332,11 +1354,18 @@ export const useChatStore = defineStore('chat', () => {
    * lull, and the ones she still holds go into the chat context lane `memory`
    * so every reply can use them. A failed or empty reflection still counts as
    * done, so its refractory gap applies.
+   *
+   * A card with `initiative.intend` also asks, at the same moments, what she
+   * now wants to do later. That is one more model call for each reflection.
+   * She acts on an intention in a lull, so it needs `initiative.enabled`.
    */
   async function reflectIfDue(sessionId: string) {
     const characterId = personaOf(sessionId)
     const card = cardStore.getCard(characterId)
-    if (!card?.extensions?.airi?.modules?.initiative?.reflect || reflecting)
+    const initiative = card?.extensions?.airi?.modules?.initiative
+    const reflects = initiative?.reflect ?? false
+    const intends = (initiative?.enabled && initiative.intend) ?? false
+    if (!card || (!reflects && !intends) || reflecting)
       return
 
     const now = Date.now()
@@ -1346,8 +1375,16 @@ export const useChatStore = defineStore('chat', () => {
 
     reflecting = true
     try {
+      // The intentions come first: recording the reflection marks the moment
+      // as done, and a failure in either request must still mark it.
+      if (intends) {
+        const wanted = await completeText(sessionId, reflectionConversation(intentionPrompt(decision.sources, episode => episode.atomId, { characterName: card.name })))
+        if (wanted !== undefined)
+          initiativeStore.recordIntentions(parseIntentions(wanted), now, characterId)
+      }
+
       const prompt = reflectionPrompt(decision.sources, episode => episode.atomId, { characterName: card.name })
-      const reply = await completeText(sessionId, reflectionConversation(prompt))
+      const reply = reflects ? await completeText(sessionId, reflectionConversation(prompt)) : undefined
       const insights = reply === undefined ? [] : parseReflection(reply)
       initiativeStore.recordReflection(reflectionEpisodes(insights, decision.sources, now), now, characterId)
 
@@ -1382,6 +1419,7 @@ export const useChatStore = defineStore('chat', () => {
     // A new message starts a new subject. The name comes back from the model later.
     currentSubjects.delete(sessionId)
     offerCallbacks(sessionId, remark)
+    offerStance(sessionId, remark)
     if (initiative?.empathy)
       void pickUpMood(sessionId, remark).catch(() => {})
     if (initiative?.enabled && initiative.anticipate)
@@ -1397,7 +1435,12 @@ export const useChatStore = defineStore('chat', () => {
     void nameTopic(sessionId, remark)
       .then((topic) => {
         if (topic !== undefined) {
-          initiativeStore.recordEpisode({ topic, characterId }, at)
+          // A subject against what the user usually brings up surprises her:
+          // it rouses her, and she remembers the remark more firmly.
+          const surprise = initiative.expectSubjects ? initiativeStore.noteSubject({ subject: topic, characterId }, at) : 0
+          if (surprise > 0)
+            moodTracker.noteEvent(surpriseEvent(surprise, moodTracker.current()))
+          initiativeStore.recordEpisode({ topic, characterId, ...(surprise > 0 ? { salience: salienceWithSurprise(surprise) } : {}) }, at)
           currentSubjects.set(sessionId, topic)
         }
         return reflectIfDue(sessionId)

@@ -118,19 +118,26 @@ function initiativeNotify(decision: Extract<ActedInitiative, { kind: 'topic' }>,
   )
 }
 
-function initiativeControl(topic: string, related: readonly string[], origin: 'user' | 'reflection'): SparkNotifyResponseControl {
+/**
+ * `surprising` says that the subject went against what the user usually
+ * brings up. The note tells the model so, and she can show that it is new to her.
+ */
+function initiativeControl(topic: string, related: readonly string[], origin: 'user' | 'reflection', surprising = false): SparkNotifyResponseControl {
   const connect = connectLine(related)
+  const unusual = surprising && origin === 'user' ? ['The user does not usually bring this subject up. It surprised you.'] : []
   return lullControl([
     '(No new message. The conversation has been quiet for a while.)',
     origin === 'reflection'
       ? `Speak first, to the user. Share this thought of yours from earlier: "${quoteRemark(topic)}"`
       : `Speak first, to the user. Ask about what the user said earlier: "${quoteRemark(topic)}"`,
+    ...unusual,
     ...connect,
   ], [
     'The conversation has gone quiet, and you decided to speak first.',
     origin === 'reflection'
       ? `Share this thought of yours, in one or two short sentences: "${quoteRemark(topic)}"`
       : `Ask about what the user said earlier, in one or two short sentences. These are the user's words, not yours: "${quoteRemark(topic)}"`,
+    ...unusual,
     ...connect,
   ])
 }
@@ -237,24 +244,106 @@ function clockOf(hour: number): string {
  * The notification and the request for a late-night remark: it is about the
  * hour the user usually leaves, or later. She remarks on it in her own way.
  */
-function lateNightTurn(decision: Extract<ActedInitiative, { kind: 'late-night' }>, now: number): { notify: WebSocketEventOf<'spark:notify'>, control: SparkNotifyResponseControl } {
+function lateNightTurn(decision: Extract<ActedInitiative, { kind: 'late-night' }>, now: number, upcoming?: { what: string, dueInMs: number }): { notify: WebSocketEventOf<'spark:notify'>, control: SparkNotifyResponseControl } {
+  // `formatDistance` words the span itself, for example "about 1 hour" or "30 minutes".
   const hour = decision.pastUsualMs >= 15 * 60_000
-    ? `It is about ${formatDistance(0, decision.pastUsualMs)} past the time the user usually leaves for the night.`
+    ? `It is ${formatDistance(0, decision.pastUsualMs)} past the time the user usually leaves for the night.`
     : 'It is about the time the user usually leaves for the night.'
+  // A good night is a send-off anyway, so what the user has next belongs in it.
+  const ahead = upcoming === undefined
+    ? []
+    : [`Earlier, the user told you this is coming up for them, in ${formatDistance(0, upcoming.dueInMs)}: "${quoteRemark(upcoming.what)}". You can mention it.`]
   return {
     notify: lullNotify(
       now,
       'It is getting late for the user.',
       hour,
-      { pastUsualMs: decision.pastUsualMs, urge: decision.urge, confidence: decision.confidence },
+      { pastUsualMs: decision.pastUsualMs, urge: decision.urge, confidence: decision.confidence, ...(upcoming !== undefined ? { plan: quoteRemark(upcoming.what) } : {}) },
     ),
     control: lullControl([
       '(No new message. The conversation has been quiet for a while.)',
       hour,
+      ...ahead,
       'Speak first, to the user, about the late hour, in your own way.',
     ], [
       `The conversation has gone quiet, and you decided to speak first. ${hour}`,
+      ...ahead,
       'Remark on the hour in one short sentence, in your own voice. You can tease them for staying up, or wish them a good night. Do not order them to sleep.',
+    ]),
+  }
+}
+
+/**
+ * The notification and the request for a send-off: something the user said
+ * was coming up starts soon, and she mentions it before it does.
+ */
+function sendOffTurn(decision: Extract<ActedInitiative, { kind: 'send-off' }>, now: number): { notify: WebSocketEventOf<'spark:notify'>, control: SparkNotifyResponseControl } {
+  const what = quoteRemark(decision.what)
+  // For example "about 1 hour" or "20 minutes".
+  const left = formatDistance(0, decision.dueInMs)
+  return {
+    notify: lullNotify(
+      now,
+      'Something the user told you was coming up starts soon.',
+      `In ${left}: ${what}`,
+      { plan: what, dueInMs: decision.dueInMs, urge: decision.urge, silencePressure: decision.silencePressure },
+    ),
+    control: lullControl([
+      '(No new message. The conversation has been quiet for a while.)',
+      `Speak first, to the user. Earlier, the user told you this was coming up for them: "${what}". It starts in ${left}. Mention it before it starts.`,
+    ], [
+      'The conversation has gone quiet, and you decided to speak first.',
+      `Earlier, the user told you this was coming up for them: "${what}". It starts in ${left}.`,
+      'Mention it in one or two short sentences and in your own voice. You can wish them well, or remind them of the time. It has not happened yet, so do not ask how it went.',
+    ]),
+  }
+}
+
+/**
+ * The notification and the request for an intention: she decided earlier
+ * that she wants to do something, and she does it now. The intention is in
+ * her own words.
+ */
+function intentionTurn(decision: Extract<ActedInitiative, { kind: 'intention' }>, now: number): { notify: WebSocketEventOf<'spark:notify'>, control: SparkNotifyResponseControl } {
+  const what = quoteRemark(decision.what)
+  return {
+    notify: lullNotify(
+      now,
+      'The conversation has gone quiet. There is something you decided you want to do.',
+      `Your intention: ${what}`,
+      { intention: what, urge: decision.urge, silencePressure: decision.silencePressure },
+    ),
+    control: lullControl([
+      '(No new message. The conversation has been quiet for a while.)',
+      `Speak first, to the user. Earlier, you decided this for yourself: "${what}". Do it now.`,
+    ], [
+      'The conversation has gone quiet, and you decided to speak first.',
+      `Earlier, you decided this for yourself: "${what}"`,
+      'Do it now, in one or two short sentences and in your own voice. Do not announce that you had planned it.',
+    ]),
+  }
+}
+
+/**
+ * The notification and the request for an expected subject: the user brings
+ * it up most days and has not today, and she asks about it.
+ */
+function expectedTurn(decision: Extract<ActedInitiative, { kind: 'expected' }>, now: number): { notify: WebSocketEventOf<'spark:notify'>, control: SparkNotifyResponseControl } {
+  const subject = quoteRemark(decision.topicAtomId)
+  return {
+    notify: lullNotify(
+      now,
+      'The conversation has gone quiet. A subject the user usually brings up has not come up today.',
+      `The subject: ${subject}`,
+      { topic: subject, expectation: decision.expectation, urge: decision.urge, silencePressure: decision.silencePressure },
+    ),
+    control: lullControl([
+      '(No new message. The conversation has been quiet for a while.)',
+      `Speak first, to the user. On most days the user brings up this subject: "${subject}". Today they have not. Ask about it.`,
+    ], [
+      'The conversation has gone quiet, and you decided to speak first.',
+      `On most days the user brings up this subject: "${subject}". Today they have not, and you noticed.`,
+      'Ask about it in one or two short sentences and in your own voice. You can say that you noticed.',
     ]),
   }
 }
@@ -609,7 +698,7 @@ export const useCharacterOrchestratorStore = defineStore('character-orchestrator
             const related = initiativeStore.associationsOf(decision.topicAtomId).slice(0, MAX_RELATED_TOPICS).map(association => association.topic)
             enqueue({
               notify: initiativeNotify(decision, now, related),
-              control: initiativeControl(decision.topicAtomId, related, originOf(decision.topicAtomId)),
+              control: initiativeControl(decision.topicAtomId, related, originOf(decision.topicAtomId), initiativeStore.surpriseOf(decision.topicAtomId) > 0),
             })
             break
           }
@@ -623,7 +712,16 @@ export const useCharacterOrchestratorStore = defineStore('character-orchestrator
             enqueue(reunionTurn(decision, now, decision.topicAtomId === undefined ? undefined : { topic: decision.topicAtomId, origin: originOf(decision.topicAtomId) }, initiativeStore.arrivalOfReturn()))
             break
           case 'late-night':
-            enqueue(lateNightTurn(decision, now))
+            enqueue(lateNightTurn(decision, now, initiativeStore.planOfGoodNight()))
+            break
+          case 'send-off':
+            enqueue(sendOffTurn(decision, now))
+            break
+          case 'intention':
+            enqueue(intentionTurn(decision, now))
+            break
+          case 'expected':
+            enqueue(expectedTurn(decision, now))
             break
           case 'check-in':
             enqueue(checkInTurn(decision, now))

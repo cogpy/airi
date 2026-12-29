@@ -1,7 +1,7 @@
 import type { HeldOpinion, Opinion } from '@proj-airi/cognitive-airicog/affect'
 import type { TopicAttention } from '@proj-airi/cognitive-airicog/attention'
-import type { InitiativeDecision, RaisedTopic, ReturnedPresence, UnansweredInitiative } from '@proj-airi/cognitive-airicog/initiative'
-import type { Anticipation, ArrivalTiming, CuedEpisode, Episode, Routine } from '@proj-airi/cognitive-airicog/memory'
+import type { FloorBalance, FloorStance, InitiativeDecision, RaisedTopic, ReturnedPresence, UnansweredInitiative } from '@proj-airi/cognitive-airicog/initiative'
+import type { Anticipation, ArrivalTiming, CuedEpisode, Episode, Intention, Routine, SubjectHabits } from '@proj-airi/cognitive-airicog/memory'
 import type { Temperament, TemperamentSnapshot } from '@proj-airi/cognitive-airicog/ontogenesis'
 
 import type { AiriExtension } from '../../types/airiCard'
@@ -9,29 +9,45 @@ import type { AiriExtension } from '../../types/airiCard'
 import {
   arrivalTiming,
   asInitiativeCandidates,
+  asInitiativeIntentions,
   asInitiativePlans,
+  asUpcomingPlans,
   createAnticipation,
   createDefaultInitiativeConfig,
+  createFloorBalance,
   createOrchestrator,
   createRoutine,
+  createSubjectHabits,
   createTemperament,
   createTopicAttention,
   decideInitiative,
   departureTiming,
+  floorStance,
+  formIntentions,
   heldOpinions,
+  holdIntentions,
+  markSentOff,
   mergeCandidates,
+  missingSubjects,
+  nextUpcoming,
   noteArrival,
+  noteAsked,
   noteDeparture,
   noteFeeling as noteOpinionFeeling,
+  noteSubject as noteSubjectHabit,
+  noteTurn,
   recall,
   recallForCue,
   rehearse,
   shouldRetain,
   shouldRetainAnticipation,
+  shouldRetainIntention,
+  subjectSurprise,
   topicAttentionEcanConfig,
+  turnEffort,
 } from '@proj-airi/cognitive-airicog'
 import { useDocumentVisibility, useLocalStorage } from '@vueuse/core'
-import { getHours, getMinutes } from 'date-fns'
+import { differenceInCalendarDays, getHours, getMinutes, subHours } from 'date-fns'
 import { defineStore } from 'pinia'
 import { array, number, object, optional, picklist, safeParse, string } from 'valibot'
 import { computed, ref, watch } from 'vue'
@@ -66,9 +82,32 @@ const CALLBACK_REOFFER_MS = 30 * 60_000
 
 const HOUR_MS = 3_600_000
 
+/**
+ * How far ahead a plan still counts as the next thing the user does. At a
+ * good night, a plan within this time is worth a mention.
+ */
+const SEND_OFF_HORIZON_MS = 24 * HOUR_MS
+
+/**
+ * The local hour at which a day of conversation starts. A talk that runs
+ * past midnight belongs to the evening before.
+ */
+const DAY_START_HOUR = 4
+
+/** The day from which days of conversation are counted. Any fixed local day does. */
+const DAY_EPOCH = new Date(2000, 0, 1)
+
+/** Surprise, `0` to `1`, at or above which a subject counts as a surprise. */
+const SURPRISE_THRESHOLD = 0.5
+
 /** The local hour of `at`, `0` to `24`, with minutes as a fraction. */
 function localHourOf(at: number): number {
   return getHours(at) + getMinutes(at) / 60
+}
+
+/** The day of conversation that `at` belongs to, as a count of local days. */
+function localDayOf(at: number): number {
+  return differenceInCalendarDays(subHours(at, DAY_START_HOUR), DAY_EPOCH)
 }
 
 /** How an unprompted remark of hers ended. */
@@ -78,6 +117,8 @@ export type InitiativeOutcome = 'answered' | 'ignored'
 interface MemorySnapshot {
   episodes: Episode[]
   lastReflectionAt?: number
+  /** What she wants to do later. Only for a card with `intend`. */
+  intentions?: Intention[]
 }
 
 /** The shape of a stored {@link MemorySnapshot}. Stored data can be from another version. */
@@ -93,6 +134,7 @@ const memorySnapshotSchema = object({
     sources: optional(array(string())),
   })),
   lastReflectionAt: optional(number()),
+  intentions: optional(array(object({ id: string(), what: string(), at: number() }))),
 })
 
 /** The shape of a stored {@link Routine}. */
@@ -113,7 +155,21 @@ const plansSchema = array(object({
   what: string(),
   dueAt: number(),
   notedAt: number(),
+  sentOffAt: optional(number()),
 }))
+
+/** The shape of the stored {@link SubjectHabits} of one character. */
+const subjectHabitsSchema = object({
+  days: number(),
+  lastDay: optional(number()),
+  novelty: number(),
+  subjects: array(object({
+    subject: string(),
+    weight: number(),
+    lastDay: number(),
+    askedDay: optional(number()),
+  })),
+})
 
 /** What she learned about speaking up, for display. */
 export interface LearnedTemperament {
@@ -249,10 +305,18 @@ export const useInitiativeStore = defineStore('initiative', () => {
   let lastArrival: ArrivalTiming | undefined
   /** When she last remarked on the late hour. */
   let lastLateNightAt: number | undefined
+  /** The plan of the user that her last remark on the late hour can mention. */
+  let goodNightPlan: { what: string, dueInMs: number } | undefined
   /** When each memory last came back as a callback, by episode id. */
   const offeredAt = new Map<string, number>()
   /** The characters configured at least once since the app started. */
   const sessionStarted = new Set<string>()
+  /** What each character wants to do later. A card with `keepMemory` keeps it between sessions. */
+  const intentionsByCharacter = new Map<string, Intention[]>()
+  /** Who carries the conversation with each character, since the user last came back. */
+  const balances = new Map<string, FloorBalance>()
+  /** The subjects that surprised each character in this session, with how much. */
+  const surprises = new Map<string, Map<string, number>>()
 
   /**
    * What each character keeps between sessions, on this device. Only a card
@@ -271,6 +335,8 @@ export const useInitiativeStore = defineStore('initiative', () => {
   const routineSnapshots = useLocalStorage<Record<string, unknown>>('settings/initiative/routines', {})
   /** What each character has come to feel about subjects. Only a card with `opinions` changes it. */
   const opinionSnapshots = useLocalStorage<Record<string, unknown>>('settings/initiative/opinions', {})
+  /** Which subjects the user usually brings up, for each character. Only a card with `expectSubjects` changes it. */
+  const subjectHabitSnapshots = useLocalStorage<Record<string, unknown>>('settings/initiative/subject-habits', {})
 
   /**
    * How the active character card configures speaking up, with the module's own
@@ -316,6 +382,12 @@ export const useInitiativeStore = defineStore('initiative', () => {
     if (restored.length > 0)
       episodes.value = [...restored, ...episodes.value]
     lastReflectionAt.value ??= stored.output.lastReflectionAt
+
+    const held = intentionsOf(characterId)
+    const heldIds = new Set(held.map(intention => intention.id))
+    const keptIntentions = (stored.output.intentions ?? []).filter(intention => !heldIds.has(intention.id))
+    if (keptIntentions.length > 0)
+      intentionsByCharacter.set(characterId, holdIntentions(keptIntentions, held))
   }
 
   /** Keeps the active character's memory, for a card with `keepMemory`. */
@@ -329,6 +401,7 @@ export const useInitiativeStore = defineStore('initiative', () => {
         .map(recalled => recalled.episode)
         .sort((a, b) => a.at - b.at),
       ...(lastReflectionAt.value !== undefined ? { lastReflectionAt: lastReflectionAt.value } : {}),
+      ...(intentionsOf().length > 0 ? { intentions: [...intentionsOf()] } : {}),
     }
     memorySnapshots.value = { ...memorySnapshots.value, [activeCharacterId.value]: snapshot }
   }
@@ -375,6 +448,8 @@ export const useInitiativeStore = defineStore('initiative', () => {
     }
 
     markSeen(now)
+    // Who carried the conversation before the absence says nothing about now.
+    balances.delete(activeCharacterId.value)
     if (cardSettings.value.greetOnReturn)
       returned = { at: now, awayMs }
   }
@@ -430,6 +505,99 @@ export const useInitiativeStore = defineStore('initiative', () => {
       keepMemory(now)
 
     return recalled
+  }
+
+  /** Which subjects the user usually brings up with `characterId`, as stored. Without an id, the active character. */
+  function subjectHabitsOf(characterId?: string): SubjectHabits {
+    const stored = safeParse(subjectHabitsSchema, subjectHabitSnapshots.value[characterId ?? activeCharacterId.value])
+    return stored.success ? stored.output : createSubjectHabits()
+  }
+
+  /**
+   * Records that the user brought up `subject` with `characterId`, and
+   * returns how surprising that was, `0` to `1`. Without an id, the active
+   * character. A subject counts once for each day of conversation.
+   */
+  function noteSubject(entry: { subject: string, characterId?: string }, at: number = Date.now()): number {
+    const characterId = entry.characterId ?? activeCharacterId.value
+    const habits = subjectHabitsOf(characterId)
+    const day = localDayOf(at)
+    const { surprise } = subjectSurprise(habits, entry.subject, day)
+    subjectHabitSnapshots.value = { ...subjectHabitSnapshots.value, [characterId]: noteSubjectHabit(habits, entry.subject, day) }
+
+    if (surprise >= SURPRISE_THRESHOLD) {
+      const known = surprises.get(characterId) ?? new Map<string, number>()
+      known.set(entry.subject.trim(), surprise)
+      surprises.set(characterId, known)
+    }
+    return surprise
+  }
+
+  /**
+   * How much `subject` surprised `characterId` in this session, `0` to `1`.
+   * `0` for a subject that was no surprise. Without an id, the active character.
+   */
+  function surpriseOf(subject: string, characterId?: string): number {
+    return surprises.get(characterId ?? activeCharacterId.value)?.get(subject.trim()) ?? 0
+  }
+
+  /** What `characterId` wants to do later, oldest first. Without an id, the active character. */
+  function intentionsOf(characterId?: string): readonly Intention[] {
+    return intentionsByCharacter.get(characterId ?? activeCharacterId.value) ?? []
+  }
+
+  /**
+   * Keeps what `characterId` decided she wants to do, formed at `at`. An
+   * intention in the same words as one she holds replaces it.
+   */
+  function recordIntentions(whats: readonly string[], at: number, characterId?: string): void {
+    if (whats.length === 0)
+      return
+    const id = characterId ?? activeCharacterId.value
+    intentionsByCharacter.set(id, holdIntentions(intentionsOf(id), formIntentions(whats, at)))
+    if (id === activeCharacterId.value)
+      keepMemory(at)
+  }
+
+  /**
+   * Records one turn of the conversation with `characterId` by its text, and
+   * returns who carries the conversation now. Without an id, the active character.
+   */
+  function noteTurnEffort(turn: { speaker: 'other' | 'self', text: string, characterId?: string }): FloorStance {
+    const id = turn.characterId ?? activeCharacterId.value
+    const balance = noteTurn(balances.get(id) ?? createFloorBalance(), { speaker: turn.speaker, effort: turnEffort(turn.text) })
+    balances.set(id, balance)
+    return floorStance(balance)
+  }
+
+  /** Who carries the conversation with `characterId` now. Without an id, the active character. */
+  function stanceOf(characterId?: string): FloorStance {
+    return floorStance(balances.get(characterId ?? activeCharacterId.value) ?? createFloorBalance())
+  }
+
+  /**
+   * The next plan of the user that starts within a day, for a moment that is
+   * a send-off anyway, such as a good night. Only for a card with
+   * `anticipate` and `lookForward`. The plan is marked as mentioned, because
+   * she mentions it now. `undefined` when there is none.
+   */
+  function takeUpcomingPlan(now: number): { what: string, dueInMs: number } | undefined {
+    if (!cardSettings.value.anticipate || !cardSettings.value.lookForward)
+      return undefined
+    const next = nextUpcoming(plansOf(), now, SEND_OFF_HORIZON_MS)
+    if (!next)
+      return undefined
+    setPlans(activeCharacterId.value, plansOf().map(plan => plan.id === next.id ? markSentOff(plan, now) : plan))
+    return { what: next.what, dueInMs: next.dueAt - now }
+  }
+
+  /**
+   * The plan of the user that her last remark on the late hour can mention:
+   * the next one that starts within a day. `undefined` when there is none,
+   * or for a card without `anticipate` and `lookForward`.
+   */
+  function planOfGoodNight(): { what: string, dueInMs: number } | undefined {
+    return goodNightPlan
   }
 
   /** The plans of `characterId`, or of the active character without an id. */
@@ -488,6 +656,7 @@ export const useInitiativeStore = defineStore('initiative', () => {
     returned = undefined
     lastArrival = undefined
     lastLateNightAt = undefined
+    goodNightPlan = undefined
     lastActivityAt = undefined
     activeCharacterId.value = characterId
     mind = mindOf(characterId)
@@ -672,9 +841,13 @@ export const useInitiativeStore = defineStore('initiative', () => {
     if (awaitingAnswerSince !== undefined && now - awaitingAnswerSince > ANSWER_WINDOW_MS)
       settleAnswer(false)
 
-    const { refractorySeconds, moodTempo, muse, spontaneous, followUp, greetOnReturn, anticipate, suggestActivities, learnRoutine } = cardSettings.value
+    const { refractorySeconds, moodTempo, muse, spontaneous, followUp, greetOnReturn, anticipate, suggestActivities, learnRoutine, lookForward, expectSubjects, leadOrFollow, intend } = cardSettings.value
     const departure = learnRoutine ? departureTiming(routineOf(), localHourOf(now)) : undefined
     const plans = anticipate ? asInitiativePlans(plansOf(), now) : []
+    const upcoming = anticipate && lookForward ? asUpcomingPlans(plansOf(), now) : []
+    const intentions = intend ? asInitiativeIntentions(intentionsOf(), now) : []
+    const expected = expectSubjects ? missingSubjects(subjectHabitsOf(), localDayOf(now)) : []
+    const pace = leadOrFollow ? stanceOf().pace : 1
     const activities = suggestActivities ? activitySource?.() ?? [] : []
     const elapsedMs = lastPollAt === undefined ? 0 : now - lastPollAt
     lastPollAt = now
@@ -696,6 +869,10 @@ export const useInitiativeStore = defineStore('initiative', () => {
       ...(plans.length > 0 ? { plans } : {}),
       ...(activities.length > 0 ? { activities, lastActivityAt } : {}),
       ...(departure ? { lateness: { pastUsualMs: departure.pastHours * HOUR_MS, confidence: departure.confidence }, lastLateNightAt } : {}),
+      ...(upcoming.length > 0 ? { upcoming } : {}),
+      ...(intentions.length > 0 ? { intentions } : {}),
+      ...(expected.length > 0 ? { expected } : {}),
+      ...(pace !== 1 ? { pace } : {}),
       ...(spontaneous ? { chance: { random, elapsedMs } } : {}),
     }, {
       ...(threshold !== undefined ? { threshold } : {}),
@@ -724,6 +901,8 @@ export const useInitiativeStore = defineStore('initiative', () => {
         // The user can have gone to bed. Like a greeting, nothing waits on it.
         lastLateNightAt = now
         unanswered = undefined
+        // A good night is a send-off anyway, so what the user has next belongs in it.
+        goodNightPlan = takeUpcomingPlan(now)
         break
       case 'topic':
         awaitingAnswerSince = now
@@ -745,6 +924,26 @@ export const useInitiativeStore = defineStore('initiative', () => {
         awaitingAnswerSince = now
         lastActivityAt = now
         unanswered = { at: now, followedUp: false }
+        break
+      case 'send-off':
+        // The user can be about to leave for it. Like a greeting, nothing
+        // waits on it. The plan stays, so she can ask how it went afterwards.
+        setPlans(activeCharacterId.value, plansOf().map(plan => plan.id === decision.planId ? markSentOff(plan, now) : plan))
+        unanswered = undefined
+        break
+      case 'intention':
+        awaitingAnswerSince = now
+        // She acts on an intention once.
+        intentionsByCharacter.set(activeCharacterId.value, intentionsOf().filter(intention => intention.id !== decision.intentionId))
+        keepMemory(now)
+        unanswered = { at: now, followedUp: false }
+        break
+      case 'expected':
+        awaitingAnswerSince = now
+        recentlyRaised.value.push({ atomId: decision.topicAtomId, at: now })
+        // She asks about one missing subject a day.
+        subjectHabitSnapshots.value = { ...subjectHabitSnapshots.value, [activeCharacterId.value]: noteAsked(subjectHabitsOf(), decision.topicAtomId, localDayOf(now)) }
+        unanswered = { at: now, atomId: decision.topicAtomId, followedUp: false }
         break
     }
 
@@ -770,6 +969,13 @@ export const useInitiativeStore = defineStore('initiative', () => {
     const kept = plans.filter(plan => shouldRetainAnticipation(plan, now))
     if (kept.length !== plans.length)
       setPlans(activeCharacterId.value, kept)
+
+    const intentions = intentionsOf()
+    const wanted = intentions.filter(intention => shouldRetainIntention(intention, now))
+    if (wanted.length !== intentions.length) {
+      intentionsByCharacter.set(activeCharacterId.value, wanted)
+      keepMemory(now)
+    }
   }
 
   /**
@@ -940,6 +1146,14 @@ export const useInitiativeStore = defineStore('initiative', () => {
     recallFor,
     notePlan,
     plansOf,
+    planOfGoodNight,
+    noteSubject,
+    surpriseOf,
+    subjectHabitsOf,
+    recordIntentions,
+    intentionsOf,
+    noteTurnEffort,
+    stanceOf,
     dropKeptMemory,
     onInitiative,
     start,

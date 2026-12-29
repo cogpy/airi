@@ -144,3 +144,25 @@ const SOCIAL_AFFECT: Record<SocialEvent, AffectiveEvent> = {
 export function socialEventToAffectiveEvent(event: SocialEvent): AffectiveEvent {
   return SOCIAL_AFFECT[event]
 }
+
+/**
+ * The affective pull of a surprise of strength `surprise`, `0` to `1`, on a
+ * character in `mood`.
+ *
+ * A surprise rouses. It is not pleasant or unpleasant in itself, so the
+ * valence stays where it is. The arousal moves from where it is toward that
+ * of the surprise emotion by `surprise`. A mood that is already more roused
+ * stays as it is, and no surprise changes nothing.
+ *
+ * @example
+ * surpriseEvent(0.5, { valence: -0.2, arousal: 0.3 })
+ * // => { valence: -0.2, arousal: 0.6 }
+ */
+export function surpriseEvent(surprise: number, mood: Pick<Mood, 'valence' | 'arousal'>): AffectiveEvent {
+  const share = Number.isFinite(surprise) ? Math.min(1, Math.max(0, surprise)) : 0
+  const peak = EMOTION_AFFECT[Emotion.Surprise].arousal ?? mood.arousal
+  return {
+    valence: mood.valence,
+    arousal: mood.arousal + Math.max(0, peak - mood.arousal) * share,
+  }
+}

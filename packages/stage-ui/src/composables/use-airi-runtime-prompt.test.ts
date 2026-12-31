@@ -31,4 +31,13 @@ describe('useAiriRuntimePrompt', () => {
     expect(prompt).toContain('base.prompt.suffix')
     expect(prompt).toContain('base.prompt.emoji')
   })
+
+  it('adds the reminders line after the others, when there is one', () => {
+    i18nMock.hasTranslation.mockReturnValue(true)
+
+    const prompt = useAiriRuntimePrompt({ moodLine: () => 'mood', opinionsLine: () => 'opinions', remindersLine: () => 'You keep reminders for the user.' }).value
+
+    expect(prompt.endsWith('mood\n\nopinions\n\nYou keep reminders for the user.')).toBe(true)
+    expect(useAiriRuntimePrompt({ remindersLine: () => undefined }).value).not.toContain('reminders')
+  })
 })

@@ -690,6 +690,85 @@ describe('store character-orchestrator', () => {
       store.dispose()
     })
 
+    it('asks the model to give a reminder at its time', () => {
+      useCardInitiative({ enabled: true, remind: true })
+      const store = useCharacterOrchestratorStore(pinia)
+      store.initialize(leaderRuntime())
+      const initiative = useInitiativeStore(pinia)
+
+      const at = Date.now()
+      initiative.noteReminder({ what: 'take the pizza out', minutesFromNow: 30 }, at)
+      initiative.noteInteraction(at + 30 * 60_000)
+      const decision = initiative.poll(at + 30 * 60_000 + 10_000)
+
+      expect(decision).toMatchObject({ act: true, kind: 'reminder' })
+      const control = store.scheduledNotifies.at(-1)?.control
+      expect(control?.messageOverride?.replaceUserMessage).toContain('The user asked you to remind them of this at this time: "take the pizza out"')
+      expect(control?.messageOverride?.appendSystemInstructions?.[0]).not.toContain('Say that it is late.')
+      store.dispose()
+    })
+
+    it('tells the model when a reminder is late', () => {
+      useCardInitiative({ enabled: true, remind: true })
+      const store = useCharacterOrchestratorStore(pinia)
+      store.initialize(leaderRuntime())
+      const initiative = useInitiativeStore(pinia)
+
+      const at = Date.now()
+      initiative.noteReminder({ what: 'take the pizza out', minutesFromNow: 30 }, at)
+      initiative.noteInteraction(at + 3 * 3_600_000)
+      const decision = initiative.poll(at + 3 * 3_600_000 + 10_000)
+
+      expect(decision).toMatchObject({ act: true, kind: 'reminder' })
+      const control = store.scheduledNotifies.at(-1)?.control
+      expect(control?.messageOverride?.replaceUserMessage).toContain('Its time was about 3 hours ago: "take the pizza out"')
+      expect(control?.messageOverride?.appendSystemInstructions?.[0]).toContain('Say that it is late.')
+      store.dispose()
+    })
+
+    it('asks the model to mark a week in a row', () => {
+      useCardInitiative({ enabled: true, milestones: true })
+      const store = useCharacterOrchestratorStore(pinia)
+      store.initialize(leaderRuntime())
+      const initiative = useInitiativeStore(pinia)
+
+      const at = (day: number, hour: number, minute = 0) => new Date(2026, 0, day, hour, minute).getTime()
+      for (let day = 5; day <= 11; day++)
+        initiative.noteUserTurn(at(day, 20))
+      initiative.noteInteraction(at(11, 20))
+      const decision = initiative.poll(at(11, 20, 10))
+
+      expect(decision).toMatchObject({ act: true, kind: 'milestone' })
+      const control = store.scheduledNotifies.at(-1)?.control
+      expect(control?.messageOverride?.replaceUserMessage).toContain('Today is day 7 in a row on which the user has talked with you.')
+      expect(control?.messageOverride?.appendSystemInstructions?.[0]).toContain('Keep it light.')
+      store.dispose()
+    })
+
+    it('asks the model to ask how the user is on a day that feels lower than usual', () => {
+      useCardInitiative({ enabled: true, noticeMood: true })
+      const store = useCharacterOrchestratorStore(pinia)
+      store.initialize(leaderRuntime())
+      const initiative = useInitiativeStore(pinia)
+
+      const at = (day: number, hour: number, minute = 0) => new Date(2026, 0, day, hour, minute).getTime()
+      for (let day = 2; day <= 11; day++) {
+        for (const valence of [0.45, 0, 0, 0.8])
+          initiative.noteUserMood({ valence }, at(day, 20))
+      }
+      for (const valence of [-0.7, -0.7, 0, -0.35])
+        initiative.noteUserMood({ valence }, at(12, 20))
+      initiative.noteInteraction(at(12, 20))
+      const decision = initiative.poll(at(12, 20, 10))
+
+      expect(decision).toMatchObject({ act: true, kind: 'mood-shift', direction: 'lower' })
+      const control = store.scheduledNotifies.at(-1)?.control
+      expect(control?.messageOverride?.replaceUserMessage).toContain('the user\'s messages today feel lower in mood')
+      expect(control?.messageOverride?.replaceUserMessage).toContain('You can ask how they are, in your own way.')
+      expect(control?.messageOverride?.appendSystemInstructions?.[0]).toContain('do not press')
+      store.dispose()
+    })
+
     it('asks the model to invite the user to a game after a long lull', () => {
       useCardInitiative({ enabled: true, suggestActivities: true })
       const store = useCharacterOrchestratorStore(pinia)

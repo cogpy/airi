@@ -234,6 +234,29 @@ export interface AiriExtension {
        * Costs one model call each time she reflects.
        */
       intend?: boolean
+      /**
+       * When on, she learns at which hours the user answers her unprompted
+       * remarks, on this device. At an hour when they rarely do, she speaks
+       * up less readily.
+       */
+      learnAvailability?: boolean
+      /**
+       * When on, she counts the days on which the user talks with her, on
+       * this device, and can mention a milestone, such as a week in a row or
+       * a year since the first conversation.
+       */
+      milestones?: boolean
+      /**
+       * When on, she learns the usual mood of the user, on this device. On a
+       * day that sits far from it, her replies are told so, and she can
+       * remark on it once. Needs `empathy`, which reads the mood of each message.
+       */
+      noticeMood?: boolean
+      /**
+       * When on, she keeps reminders that the user asks for, on this device,
+       * and gives each one at its time. Costs one model call for each user message.
+       */
+      remind?: boolean
     }
 
     /** Prompt text that this card gives in place of the built-in text. */

@@ -53,6 +53,10 @@ const lookForward = cardSetting('lookForward', false)
 const expectSubjects = cardSetting('expectSubjects', false)
 const leadOrFollow = cardSetting('leadOrFollow', false)
 const intend = cardSetting('intend', false)
+const learnAvailability = cardSetting('learnAvailability', false)
+const milestones = cardSetting('milestones', false)
+const noticeMood = cardSetting('noticeMood', false)
+const remind = cardSetting('remind', false)
 
 /**
  * Turning the setting off also deletes what the character kept on this
@@ -209,6 +213,26 @@ const percent = new Intl.NumberFormat(undefined, { style: 'percent', maximumFrac
           v-model="intend"
           :label="t('settings.pages.modules.initiative.intend.label')"
           :description="t('settings.pages.modules.initiative.intend.description')"
+        />
+        <FieldCheckbox
+          v-model="learnAvailability"
+          :label="t('settings.pages.modules.initiative.learn-availability.label')"
+          :description="t('settings.pages.modules.initiative.learn-availability.description')"
+        />
+        <FieldCheckbox
+          v-model="milestones"
+          :label="t('settings.pages.modules.initiative.milestones.label')"
+          :description="t('settings.pages.modules.initiative.milestones.description')"
+        />
+        <FieldCheckbox
+          v-model="noticeMood"
+          :label="t('settings.pages.modules.initiative.notice-mood.label')"
+          :description="t('settings.pages.modules.initiative.notice-mood.description')"
+        />
+        <FieldCheckbox
+          v-model="remind"
+          :label="t('settings.pages.modules.initiative.remind.label')"
+          :description="t('settings.pages.modules.initiative.remind.description')"
         />
       </div>
     </template>

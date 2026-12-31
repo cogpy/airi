@@ -398,6 +398,118 @@ function activityTurn(decision: Extract<ActedInitiative, { kind: 'activity' }>, 
   }
 }
 
+/** A reminder that comes within this time of its hour counts as on time. */
+const REMINDER_ON_TIME_MS = 2 * 60_000
+
+/**
+ * The notification and the request for a reminder: the user asked to be
+ * reminded of something at a time, and that time has come. A reminder that
+ * was not given on time says how late it is.
+ */
+function reminderTurn(decision: Extract<ActedInitiative, { kind: 'reminder' }>, now: number): { notify: WebSocketEventOf<'spark:notify'>, control: SparkNotifyResponseControl } {
+  const what = quoteRemark(decision.what)
+  const late = decision.lateMs > REMINDER_ON_TIME_MS
+  const when = late
+    ? `The user asked you to remind them of this. Its time was ${formatDistance(0, decision.lateMs)} ago: "${what}"`
+    : `The user asked you to remind them of this at this time: "${what}"`
+  return {
+    notify: lullNotify(
+      now,
+      late ? 'A reminder that the user asked for is overdue.' : 'The time of a reminder that the user asked for has come.',
+      `The reminder: ${what}`,
+      { reminder: what, lateMs: decision.lateMs, urge: decision.urge },
+    ),
+    control: lullControl([
+      '(No new message. A reminder is due.)',
+      when,
+      'Speak first, to the user. Remind them now.',
+    ], [
+      'You keep reminders for the user, and one is due.',
+      when,
+      late
+        ? 'Remind them in one or two short sentences, in your own voice. Say that it is late.'
+        : 'Remind them in one or two short sentences, in your own voice.',
+    ]),
+  }
+}
+
+/**
+ * What a milestone of the acquaintance is, as a sentence for the model.
+ *
+ * @example
+ * describeMilestone('since', 365)
+ * // => 'It is one year since the user first talked with you.'
+ */
+function describeMilestone(kind: 'streak' | 'days' | 'since', count: number): string {
+  if (kind === 'streak')
+    return `Today is day ${count} in a row on which the user has talked with you.`
+  if (kind === 'days')
+    return `The user has now talked with you on ${count} days in all.`
+  if (count % 365 !== 0)
+    return `It is ${count} days since the user first talked with you.`
+  const years = count / 365
+  return years === 1
+    ? 'It is one year since the user first talked with you.'
+    : `It is ${years} years since the user first talked with you.`
+}
+
+/**
+ * The notification and the request for a milestone: the acquaintance with
+ * the user reached one today, and she marks it in her own way.
+ */
+function milestoneTurn(decision: Extract<ActedInitiative, { kind: 'milestone' }>, now: number): { notify: WebSocketEventOf<'spark:notify'>, control: SparkNotifyResponseControl } {
+  const milestone = describeMilestone(decision.milestone, decision.count)
+  return {
+    notify: lullNotify(
+      now,
+      'The conversation has gone quiet. Today is a milestone for you and the user.',
+      milestone,
+      { milestone: decision.milestone, count: decision.count, urge: decision.urge },
+    ),
+    control: lullControl([
+      '(No new message. The conversation has been quiet for a while.)',
+      milestone,
+      'Speak first, to the user. Mention it in your own way.',
+    ], [
+      `The conversation has gone quiet, and you decided to speak first. ${milestone}`,
+      'Mention it in one or two short sentences, in your own voice. Keep it light.',
+    ]),
+  }
+}
+
+/**
+ * The notification and the request for a remark on the user's mood: their
+ * messages today feel lower or brighter than on most days. It is a reading
+ * of their messages, so she asks and does not tell.
+ */
+function moodShiftTurn(decision: Extract<ActedInitiative, { kind: 'mood-shift' }>, now: number): { notify: WebSocketEventOf<'spark:notify'>, control: SparkNotifyResponseControl } {
+  const lower = decision.direction === 'lower'
+  const reading = lower
+    ? 'Compared with most days, the user\'s messages today feel lower in mood. This is your reading of their messages, not something they said.'
+    : 'Compared with most days, the user\'s messages today feel brighter in mood. This is your reading of their messages, not something they said.'
+  return {
+    notify: lullNotify(
+      now,
+      lower ? 'The user seems lower than usual today.' : 'The user seems brighter than usual today.',
+      reading,
+      { direction: decision.direction, strength: decision.strength, urge: decision.urge },
+    ),
+    control: lullControl([
+      '(No new message. The conversation has been quiet for a while.)',
+      reading,
+      lower
+        ? 'Speak first, to the user. You can ask how they are, in your own way.'
+        : 'Speak first, to the user. You can ask what made the day good, in your own way.',
+    ], [
+      'The conversation has gone quiet, and you decided to speak first.',
+      reading,
+      lower
+        ? 'Ask how they are in one short sentence, in your own voice. Do not tell them how they feel, and do not press.'
+        : 'Ask about their day in one short sentence, in your own voice. Do not tell them how they feel.',
+    ]),
+  }
+}
+
 export const useCharacterOrchestratorStore = defineStore('character-orchestrator', () => {
   const { stream } = useLLM()
   const consciousnessStore = useConsciousnessStore()
@@ -726,6 +838,15 @@ export const useCharacterOrchestratorStore = defineStore('character-orchestrator
             break
           case 'expected':
             enqueue(expectedTurn(decision, now))
+            break
+          case 'reminder':
+            enqueue(reminderTurn(decision, now))
+            break
+          case 'milestone':
+            enqueue(milestoneTurn(decision, now))
+            break
+          case 'mood-shift':
+            enqueue(moodShiftTurn(decision, now))
             break
           case 'check-in':
             enqueue(checkInTurn(decision, now))

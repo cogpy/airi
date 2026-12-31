@@ -1298,6 +1298,293 @@ describe('initiative store', () => {
     })
   })
 
+  describe('a card that keeps reminders', () => {
+    it('gives a reminder at its time, after a short pause, and only once', () => {
+      const initiative = useInitiativeStore()
+      const now = Date.now()
+
+      initiative.configure({ enabled: true, remind: true })
+      initiative.noteReminder({ what: 'take the pizza out', minutesFromNow: 30 }, now)
+
+      // A minute before its time, a pause gives her nothing to say.
+      initiative.noteInteraction(now + 29 * MINUTE)
+      expect(initiative.poll(now + 29 * MINUTE + 10_000).act).toBe(false)
+
+      initiative.noteInteraction(now + 30 * MINUTE)
+      expect(initiative.poll(now + 30 * MINUTE + 10_000)).toMatchObject({ act: true, kind: 'reminder', what: 'take the pizza out', lateMs: 10_000 })
+      expect(initiative.remindersOf()).toEqual([])
+    })
+
+    it('says how late a reminder is that she did not give on time', () => {
+      const initiative = useInitiativeStore()
+      const now = Date.now()
+
+      initiative.configure({ enabled: true, remind: true })
+      initiative.noteReminder({ what: 'take the pizza out', minutesFromNow: 30 }, now)
+      initiative.noteInteraction(now + 3 * HOUR)
+
+      expect(initiative.poll(now + 3 * HOUR + 10_000)).toMatchObject({ act: true, kind: 'reminder', lateMs: 150 * MINUTE + 10_000 })
+    })
+
+    it('does not wait for an answer to a reminder', () => {
+      const initiative = useInitiativeStore()
+      const now = Date.now()
+      const outcomes: string[] = []
+      initiative.onOutcome(outcome => outcomes.push(outcome))
+
+      initiative.configure({ enabled: true, remind: true, followUp: true })
+      initiative.noteReminder({ what: 'take the pizza out', minutesFromNow: 30 }, now)
+      initiative.noteInteraction(now + 30 * MINUTE)
+      initiative.poll(now + 30 * MINUTE + 10_000)
+
+      expect(initiative.poll(now + 40 * MINUTE).act).toBe(false)
+      expect(outcomes).toEqual([])
+    })
+
+    it('does not give one for a card that does not ask for it', () => {
+      const initiative = useInitiativeStore()
+      const now = Date.now()
+
+      initiative.configure({ enabled: true })
+      initiative.noteReminder({ what: 'take the pizza out', minutesFromNow: 30 }, now)
+      initiative.noteInteraction(now + 30 * MINUTE)
+
+      expect(initiative.poll(now + 31 * MINUTE).act).toBe(false)
+    })
+
+    it('lets a later request correct the time, and skips one that is not ahead', () => {
+      const initiative = useInitiativeStore()
+      const now = Date.now()
+
+      initiative.noteReminder({ what: 'call mum', minutesFromNow: 30 }, now)
+      initiative.noteReminder({ what: 'Call mum', minutesFromNow: 90 }, now + 1000)
+      initiative.noteReminder({ what: 'water the plants', minutesFromNow: -5 }, now)
+
+      expect(initiative.remindersOf()).toHaveLength(1)
+      expect(initiative.remindersOf()[0]?.dueAt).toBe(now + 1000 + 90 * MINUTE)
+    })
+
+    it('keeps reminders for the next session, for each character apart', async () => {
+      const first = useInitiativeStore()
+      first.noteReminder({ what: 'call mum', minutesFromNow: 30 })
+      first.noteReminder({ what: 'water the plants', minutesFromNow: 30, characterId: 'card-b' })
+      await nextTick()
+
+      setActivePinia(createPinia())
+      const restarted = useInitiativeStore()
+
+      expect(restarted.remindersOf().map(reminder => reminder.what)).toEqual(['call mum'])
+      expect(restarted.remindersOf('card-b').map(reminder => reminder.what)).toEqual(['water the plants'])
+    })
+
+    it('lets go of a reminder that is days late', () => {
+      const initiative = useInitiativeStore()
+      const now = Date.now()
+
+      initiative.noteReminder({ what: 'call mum', minutesFromNow: 30 }, now)
+      initiative.forget(now + 3 * DAY)
+
+      expect(initiative.remindersOf()).toEqual([])
+    })
+  })
+
+  describe('a card that learns when the user is busy', () => {
+    /** Local time on day `day` of January 2026. */
+    const at = (day: number, hour: number, minute = 0) => new Date(2026, 0, day, hour, minute).getTime()
+
+    /**
+     * A store in which she spoke up at 14:00 and at 21:00 on five days. The
+     * user ignored her at 14:00 and answered her at 21:00.
+     */
+    function afterFiveDays(settings: Parameters<ReturnType<typeof useInitiativeStore>['configure']>[0]) {
+      setActivePinia(createPinia())
+      const initiative = useInitiativeStore()
+      initiative.configure(settings)
+      for (let day = 2; day <= 6; day++) {
+        initiative.noteInteraction(at(day, 14))
+        expect(initiative.poll(at(day, 14, 10))).toMatchObject({ act: true, kind: 'musing' })
+        // Half an hour later is not an answer.
+        initiative.noteUserTurn(at(day, 14, 40))
+        initiative.noteInteraction(at(day, 21))
+        expect(initiative.poll(at(day, 21, 10))).toMatchObject({ act: true, kind: 'musing' })
+        initiative.noteUserTurn(at(day, 21, 11))
+      }
+      return initiative
+    }
+
+    /** Whether she picks a mild subject back up `seconds` after it was said at `hour` on day 8. */
+    function speaksUpAfter(initiative: ReturnType<typeof useInitiativeStore>, hour: number, seconds: number): boolean {
+      initiative.remember({ topic: `the trip at ${hour}`, salience: 0.6 }, at(8, hour))
+      return initiative.poll(at(8, hour) + seconds * 1000).act
+    }
+
+    it('learns the hours at which the user answers', () => {
+      const availability = afterFiveDays({ enabled: true, muse: true, learnAvailability: true }).availabilityOf()
+
+      expect(availability.total[14]).toBeGreaterThan(4)
+      expect(availability.answered[14]).toBe(0)
+      expect(availability.answered[21]).toBeGreaterThan(4)
+    })
+
+    it('speaks up less readily at an hour when the user rarely answers', () => {
+      expect(speaksUpAfter(afterFiveDays({ enabled: true, muse: true }), 14, 30)).toBe(true)
+      expect(speaksUpAfter(afterFiveDays({ enabled: true, muse: true, learnAvailability: true }), 14, 30)).toBe(false)
+    })
+
+    it('speaks up more readily at an hour when the user usually answers', () => {
+      expect(speaksUpAfter(afterFiveDays({ enabled: true, muse: true }), 21, 20)).toBe(false)
+      expect(speaksUpAfter(afterFiveDays({ enabled: true, muse: true, learnAvailability: true }), 21, 20)).toBe(true)
+    })
+
+    it('learns nothing for a card that does not ask for it', () => {
+      const availability = afterFiveDays({ enabled: true, muse: true }).availabilityOf()
+
+      expect(availability.total.every(weight => weight === 0)).toBe(true)
+    })
+
+    it('keeps what she learned for the next session', async () => {
+      afterFiveDays({ enabled: true, muse: true, learnAvailability: true })
+      await nextTick()
+
+      setActivePinia(createPinia())
+      const restarted = useInitiativeStore()
+
+      expect(restarted.availabilityOf().total[14]).toBeGreaterThan(4)
+    })
+
+    it('ignores a stored record that is not in the stored form', () => {
+      localStorage.setItem('settings/initiative/availability', JSON.stringify({ default: { answered: 'often' } }))
+      const initiative = useInitiativeStore()
+
+      expect(initiative.availabilityOf().total).toHaveLength(24)
+    })
+  })
+
+  describe('a card that marks milestones', () => {
+    /** Local time on day `day` of January 2026. */
+    const at = (day: number, hour: number, minute = 0) => new Date(2026, 0, day, hour, minute).getTime()
+
+    it('mentions a week in a row in a lull, once', () => {
+      const initiative = useInitiativeStore()
+      initiative.configure({ enabled: true, milestones: true })
+      for (let day = 5; day <= 11; day++)
+        initiative.noteUserTurn(at(day, 20))
+
+      expect(initiative.acquaintanceOf()).toMatchObject({ days: 7, streak: 7 })
+      initiative.noteInteraction(at(11, 20))
+      expect(initiative.poll(at(11, 20, 10))).toMatchObject({ act: true, kind: 'milestone', milestone: 'streak', count: 7 })
+
+      initiative.noteInteraction(at(11, 21))
+      expect(initiative.poll(at(11, 21, 10)).act).toBe(false)
+    })
+
+    it('starts a new streak after a day without a conversation', () => {
+      const initiative = useInitiativeStore()
+      initiative.configure({ enabled: true, milestones: true })
+
+      initiative.noteUserTurn(at(5, 20))
+      initiative.noteUserTurn(at(6, 20))
+      initiative.noteUserTurn(at(8, 20))
+
+      expect(initiative.acquaintanceOf()).toMatchObject({ days: 3, streak: 1 })
+    })
+
+    it('counts a talk that runs past midnight as one day', () => {
+      const initiative = useInitiativeStore()
+      initiative.configure({ enabled: true, milestones: true })
+
+      initiative.noteUserTurn(at(5, 23))
+      initiative.noteUserTurn(at(6, 1))
+
+      expect(initiative.acquaintanceOf().days).toBe(1)
+    })
+
+    it('counts nothing for a card that does not ask for it', () => {
+      const initiative = useInitiativeStore()
+      initiative.configure({ enabled: true })
+
+      initiative.noteUserTurn(at(5, 20))
+
+      expect(initiative.acquaintanceOf().days).toBe(0)
+    })
+
+    it('keeps the count for the next session', async () => {
+      const first = useInitiativeStore()
+      first.configure({ enabled: true, milestones: true })
+      first.noteUserTurn(at(5, 20))
+      first.noteUserTurn(at(6, 20))
+      await nextTick()
+
+      setActivePinia(createPinia())
+      const restarted = useInitiativeStore()
+
+      expect(restarted.acquaintanceOf()).toMatchObject({ days: 2, streak: 2 })
+    })
+  })
+
+  describe('a card that notices a change in mood', () => {
+    /** Local time on day `day` of January 2026. */
+    const at = (day: number, hour: number, minute = 0) => new Date(2026, 0, day, hour, minute).getTime()
+
+    /** Ten ordinary days of four messages: mostly neutral, a little pleasant. */
+    function ordinaryDays(initiative: ReturnType<typeof useInitiativeStore>) {
+      for (let day = 2; day <= 11; day++) {
+        for (const valence of [0.45, 0, 0, 0.8])
+          initiative.noteUserMood({ valence }, at(day, 20))
+      }
+    }
+
+    /** Four messages on day 12, and how the day then compares with the usual. */
+    function dayTwelve(initiative: ReturnType<typeof useInitiativeStore>, valences: readonly number[]) {
+      return valences.map(valence => initiative.noteUserMood({ valence }, at(12, 20))).at(-1)
+    }
+
+    it('reports a day that is lower than usual, and remarks on it once', () => {
+      const initiative = useInitiativeStore()
+      initiative.configure({ enabled: true, noticeMood: true })
+      ordinaryDays(initiative)
+
+      expect(dayTwelve(initiative, [-0.7, -0.7, 0, -0.35])).toMatchObject({ direction: 'lower' })
+      initiative.noteInteraction(at(12, 20))
+      expect(initiative.poll(at(12, 20, 10))).toMatchObject({ act: true, kind: 'mood-shift', direction: 'lower' })
+
+      initiative.noteInteraction(at(12, 21))
+      expect(initiative.poll(at(12, 21, 10)).act).toBe(false)
+    })
+
+    it('reports nothing on an ordinary day', () => {
+      const initiative = useInitiativeStore()
+      initiative.configure({ enabled: true, noticeMood: true })
+      ordinaryDays(initiative)
+
+      expect(dayTwelve(initiative, [0.45, 0, 0, 0.8])).toMatchObject({ direction: 'none' })
+      initiative.noteInteraction(at(12, 20))
+      expect(initiative.poll(at(12, 20, 10)).act).toBe(false)
+    })
+
+    it('does not remark for a card that does not ask for it', () => {
+      const initiative = useInitiativeStore()
+      initiative.configure({ enabled: true })
+      ordinaryDays(initiative)
+      dayTwelve(initiative, [-0.7, -0.7, 0, -0.35])
+      initiative.noteInteraction(at(12, 20))
+
+      expect(initiative.poll(at(12, 20, 10)).act).toBe(false)
+    })
+
+    it('keeps the usual mood for the next session, for each character apart', async () => {
+      const first = useInitiativeStore()
+      ordinaryDays(first)
+      await nextTick()
+
+      setActivePinia(createPinia())
+      const restarted = useInitiativeStore()
+
+      expect(restarted.userMoodOf().days).toBeGreaterThan(5)
+      expect(restarted.userMoodOf('card-b').days).toBe(0)
+    })
+  })
+
   describe('bindToChat', () => {
     it('treats every message as the conversation being live', () => {
       const initiative = useInitiativeStore()

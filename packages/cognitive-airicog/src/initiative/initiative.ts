@@ -119,6 +119,48 @@ export interface ExpectedSubject {
 }
 
 /**
+ * Something the other party asked to be reminded of, and whose time has come.
+ * Typically from `asInitiativeReminders` of the memory module.
+ */
+export interface InitiativeReminder {
+  /** Identifies the reminder, so the caller can drop it after she gives it. */
+  id: string
+  /** What to remind them of, in a few words. */
+  what: string
+  /** How apt giving it still is, `0` to `1`. Values outside are clamped. */
+  salience: number
+  /** Milliseconds since its time. `0` when it is on time. */
+  lateMs: number
+}
+
+/**
+ * A milestone of the acquaintance with the other party, reached today.
+ * Typically from `dueMilestones` of the memory module.
+ */
+export interface InitiativeMilestone {
+  /** Identifies the milestone, so the caller can mark it after she mentions it. */
+  id: string
+  /**
+   * - `streak`: `count` days in a row with a conversation.
+   * - `days`: `count` days with a conversation in all.
+   * - `since`: `count` days since the first conversation.
+   */
+  kind: 'streak' | 'days' | 'since'
+  count: number
+}
+
+/**
+ * How the mood of the other party today differs from their usual one.
+ * Typically from `asInitiativeMoodShift` of the affect module.
+ */
+export interface InitiativeMoodShift {
+  /** Whether they seem lower or higher than usual. */
+  direction: 'lower' | 'higher'
+  /** How marked the difference is, `0` to `1`. Values outside are clamped. */
+  strength: number
+}
+
+/**
  * A draw for the chance mode of {@link decideInitiative}.
  *
  * Supplied by the caller, like the clock, so the decision stays pure: a test
@@ -202,6 +244,21 @@ export interface InitiativeState {
    * asking about one. The caller notes the subject as asked after she does.
    */
   expected?: readonly ExpectedSubject[]
+  /**
+   * Reminders the other party asked for, whose time has come. Enables giving
+   * one after a short pause. The caller drops a reminder after she gives it.
+   */
+  reminders?: readonly InitiativeReminder[]
+  /**
+   * Milestones of the acquaintance reached today. Enables mentioning the
+   * first one. The caller marks a milestone after she mentions it.
+   */
+  milestones?: readonly InitiativeMilestone[]
+  /**
+   * The mood of the other party differs from their usual one. Enables a
+   * remark on it. The caller omits it after she remarked, for that day.
+   */
+  moodShift?: InitiativeMoodShift
   /**
    * A multiplier on her tempo from outside her mood, for example from who
    * carries the conversation. Above `1`, a silence presses on her sooner.
@@ -336,6 +393,20 @@ export interface InitiativeConfig {
    * @default 21600000
    */
   lateNightRecoveryMs: number
+  /**
+   * Silence at which the pressure to give a reminder reaches ~63% of its
+   * ceiling. Short: a reminder waits for a pause, not for a lull.
+   *
+   * @default 8000
+   */
+  reminderSilenceScaleMs: number
+  /**
+   * Ceiling of the urge to mention a milestone, `0` to `1`. Below the
+   * threshold, she never mentions one.
+   *
+   * @default 0.7
+   */
+  milestoneWeight: number
   /**
    * Chance mode: mean wait for her to speak while the urge holds exactly at
    * the threshold. A higher urge shortens the wait, and a lower one lengthens it.
@@ -502,6 +573,47 @@ export type InitiativeDecision
       novelty: number
       tempo: number
     }
+    | {
+      act: true
+      /** The time of a reminder the other party asked for has come, and she gives it. */
+      kind: 'reminder'
+      topicAtomId?: undefined
+      /** The reminder she gives. */
+      reminderId: string
+      /** What to remind them of, in a few words. */
+      what: string
+      /** Milliseconds since its time. */
+      lateMs: number
+      urge: number
+      /** How far the pause has run, `0` to `1`. A reminder needs only a short one. */
+      promptness: number
+      salience: number
+      tempo: number
+    }
+    | {
+      act: true
+      /** The acquaintance reached a milestone today, and she mentions it. */
+      kind: 'milestone'
+      topicAtomId?: undefined
+      /** The milestone she mentions. */
+      milestoneId: string
+      milestone: 'streak' | 'days' | 'since'
+      count: number
+      urge: number
+      silencePressure: number
+      tempo: number
+    }
+    | {
+      act: true
+      /** The other party seems lower or higher than usual, and she remarks on it. */
+      kind: 'mood-shift'
+      topicAtomId?: undefined
+      direction: 'lower' | 'higher'
+      urge: number
+      silencePressure: number
+      strength: number
+      tempo: number
+    }
 
 type InitiativeAct = Extract<InitiativeDecision, { act: true }>
 
@@ -524,6 +636,8 @@ export function createDefaultInitiativeConfig(): InitiativeConfig {
     lateNightScaleMs: 2_700_000,
     lateNightSpanMs: 14_400_000,
     lateNightRecoveryMs: 21_600_000,
+    reminderSilenceScaleMs: 8000,
+    milestoneWeight: 0.7,
     meanWaitAtThresholdMs: 20_000,
     hazardExponent: 2,
     hazardFloor: 0.5,
@@ -622,6 +736,10 @@ function paceOf(pace: number | undefined): number {
  * - intention: silence pressure × how ready she is to act on it.
  * - expected: silence pressure × how much she expects the subject × novelty
  *   of the subject.
+ * - reminder: promptness × how apt the reminder still is. Promptness is the
+ *   silence on a short scale, because a reminder is due at its time.
+ * - milestone: silence pressure × `milestoneWeight`.
+ * - mood-shift: silence pressure × how marked the shift is.
  */
 function bestAct(state: InitiativeState, config: InitiativeConfig, tempo: number): InitiativeAct | undefined {
   const silenceMs = Math.max(0, state.now - state.lastInteractionAt) * tempo
@@ -699,6 +817,23 @@ function bestAct(state: InitiativeState, config: InitiativeConfig, tempo: number
     consider({ act: true, kind: 'expected', topicAtomId: expected.subject, urge: silencePressure * expectation * novelty, silencePressure, expectation, novelty, tempo })
   }
 
+  for (const reminder of state.reminders ?? []) {
+    const salience = clampUnit(reminder.salience)
+    const promptness = saturate(silenceMs, config.reminderSilenceScaleMs)
+    const lateMs = Number.isFinite(reminder.lateMs) ? Math.max(0, reminder.lateMs) : 0
+    consider({ act: true, kind: 'reminder', reminderId: reminder.id, what: reminder.what, lateMs, urge: promptness * salience, promptness, salience, tempo })
+  }
+
+  const milestone = state.milestones?.[0]
+  if (milestone !== undefined)
+    consider({ act: true, kind: 'milestone', milestoneId: milestone.id, milestone: milestone.kind, count: milestone.count, urge: silencePressure * clampUnit(config.milestoneWeight), silencePressure, tempo })
+
+  const moodShift = state.moodShift
+  if (moodShift) {
+    const strength = clampUnit(moodShift.strength)
+    consider({ act: true, kind: 'mood-shift', direction: moodShift.direction, urge: silencePressure * strength, silencePressure, strength, tempo })
+  }
+
   return best
 }
 
@@ -725,7 +860,7 @@ function fires(urge: number, chance: InitiativeChance, config: InitiativeConfig)
 /**
  * Decides whether to speak unprompted, and on what.
  *
- * Ten kinds of act compete, and the most urgent one wins:
+ * Thirteen kinds of act compete, and the most urgent one wins:
  * - `topic` picks up a subject that came up earlier. Its urge is the product
  *   of how long the silence has run, how much attention the subject holds,
  *   and how fresh it is. A product rather than a sum, because each term is a
@@ -740,6 +875,9 @@ function fires(urge: number, chance: InitiativeChance, config: InitiativeConfig)
  * - `send-off` mentions a plan of the other party shortly before it starts. Only with `upcoming`.
  * - `intention` acts on something she decided she wants to do. Only with `intentions`.
  * - `expected` asks about a subject the other party usually brings up. Only with `expected`.
+ * - `reminder` gives a reminder the other party asked for, at its time. Only with `reminders`.
+ * - `milestone` mentions a milestone of the acquaintance. Only with `milestones`.
+ * - `mood-shift` remarks that the other party seems lower or higher than usual. Only with `moodShift`.
  *
  * Arousal scales how fast every silence presses on her, and `pace` scales it further. Without a `chance`
  * draw, she speaks when the urge reaches the threshold. With one, the urge

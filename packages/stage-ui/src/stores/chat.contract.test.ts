@@ -298,6 +298,9 @@ const initiativeMocks = vi.hoisted(() => {
     noteSubject: vi.fn((): number => 0),
     noteTurnEffort: vi.fn((): unknown => ({ stance: 'balanced', theirEffort: 0.4, herEffort: 0.4, share: 0.5, confidence: 0.8, pace: 1 })),
     recordIntentions: vi.fn(),
+    noteReminder: vi.fn(),
+    remindersOf: vi.fn((): unknown[] => []),
+    noteUserMood: vi.fn((): unknown => ({ direction: 'none', strength: 0, today: 0, usual: 0, evidence: 0 })),
     recordEpisode: vi.fn(),
     remember: vi.fn(),
     episodes: [] as { id: string, atomId?: string, at: number, salience: number, kind?: 'experience' | 'reflection' }[],
@@ -1586,6 +1589,134 @@ describe('chat store contract', () => {
     }
     finally {
       cardMock.activeCard = undefined
+    }
+  })
+
+  it('keeps a reminder that a remark asks for, for a card that keeps reminders', async () => {
+    initiativeMocks.noteReminder.mockClear()
+    initiativeMocks.remindersOf.mockClear()
+    cardMock.activeCard = { extensions: { airi: { modules: { initiative: { enabled: true, remind: true } } } } }
+    const asked = vi.fn()
+    topicNamingStreamMock.mockImplementationOnce(async ({ options }) => {
+      await options.onStreamEvent({ type: 'text-delta', text: '30 | take the pizza out' })
+      asked()
+    })
+    llmStreamMock.mockImplementationOnce(async (_model: string, _chatProvider: GenerationProvider, _messages: Conversation, options: StreamOptions) => {
+      await options.onStreamEvent?.({ type: 'text-delta', text: 'will do!' })
+      await options.onStreamEvent?.({ type: 'finish' })
+    })
+
+    try {
+      await useChatStore().send({ sessionId: 'session-1', text: 'remind me to take the pizza out in half an hour' })
+      await vi.waitFor(() => expect(asked).toHaveBeenCalledOnce())
+      await vi.waitFor(() => expect(initiativeMocks.noteReminder).toHaveBeenCalledOnce())
+
+      expect(initiativeMocks.noteReminder).toHaveBeenCalledWith({ what: 'take the pizza out', minutesFromNow: 30, characterId: 'alice' }, expect.any(Number))
+      // The prompt of her reply says which reminders she holds.
+      expect(initiativeMocks.remindersOf).toHaveBeenCalledWith('alice')
+    }
+    finally {
+      cardMock.activeCard = undefined
+      topicNamingStreamMock.mockReset()
+    }
+  })
+
+  it('makes no reminder call while initiative is off, because she cannot give it', async () => {
+    initiativeMocks.noteReminder.mockClear()
+    initiativeMocks.remindersOf.mockClear()
+    cardMock.activeCard = { extensions: { airi: { modules: { initiative: { remind: true } } } } }
+    llmStreamMock.mockImplementationOnce(async (_model: string, _chatProvider: GenerationProvider, _messages: Conversation, options: StreamOptions) => {
+      await options.onStreamEvent?.({ type: 'text-delta', text: 'ok' })
+      await options.onStreamEvent?.({ type: 'finish' })
+    })
+
+    try {
+      await useChatStore().send({ sessionId: 'session-1', text: 'remind me to take the pizza out in half an hour' })
+      await new Promise(resolve => setTimeout(resolve, 0))
+
+      expect(topicNamingStreamMock).not.toHaveBeenCalled()
+      expect(initiativeMocks.noteReminder).not.toHaveBeenCalled()
+      expect(initiativeMocks.remindersOf).not.toHaveBeenCalled()
+    }
+    finally {
+      cardMock.activeCard = undefined
+    }
+  })
+
+  it('tells her replies when the user seems lower than usual, for a card that notices mood', async () => {
+    initiativeMocks.noteUserMood.mockClear()
+    initiativeMocks.noteUserMood.mockReturnValueOnce({ direction: 'lower', strength: 0.7, today: -0.4, usual: 0.2, evidence: 0.8 })
+    ingestContextMessageMock.mockClear()
+    cardMock.activeCard = { extensions: { airi: { modules: { initiative: { empathy: true, noticeMood: true } } } } }
+    topicNamingStreamMock.mockImplementationOnce(async ({ options }) => {
+      await options.onStreamEvent({ type: 'text-delta', text: 'sad' })
+    })
+    llmStreamMock.mockImplementationOnce(async (_model: string, _chatProvider: GenerationProvider, _messages: Conversation, options: StreamOptions) => {
+      await options.onStreamEvent?.({ type: 'text-delta', text: 'oh no' })
+      await options.onStreamEvent?.({ type: 'finish' })
+    })
+
+    try {
+      await useChatStore().send({ sessionId: 'session-1', text: 'my exam went badly' })
+      await vi.waitFor(() => expect(initiativeMocks.noteUserMood).toHaveBeenCalledOnce())
+
+      expect(initiativeMocks.noteUserMood).toHaveBeenCalledWith({ valence: expect.closeTo(-0.7), characterId: 'alice' })
+      const shift = ingestContextMessageMock.mock.calls.map(([message]) => message).find(message => message.metadata?.source?.id === 'user-mood-shift')
+      expect(shift?.text).toContain('feel lower in mood')
+    }
+    finally {
+      cardMock.activeCard = undefined
+      topicNamingStreamMock.mockReset()
+    }
+  })
+
+  it('removes the note about the mood of the user on a day like the others', async () => {
+    initiativeMocks.noteUserMood.mockClear()
+    removeContextWriterMock.mockClear()
+    cardMock.activeCard = { extensions: { airi: { modules: { initiative: { empathy: true, noticeMood: true } } } } }
+    topicNamingStreamMock.mockImplementationOnce(async ({ options }) => {
+      await options.onStreamEvent({ type: 'text-delta', text: 'happy' })
+    })
+    llmStreamMock.mockImplementationOnce(async (_model: string, _chatProvider: GenerationProvider, _messages: Conversation, options: StreamOptions) => {
+      await options.onStreamEvent?.({ type: 'text-delta', text: 'nice' })
+      await options.onStreamEvent?.({ type: 'finish' })
+    })
+
+    try {
+      await useChatStore().send({ sessionId: 'session-1', text: 'what a day' })
+      await vi.waitFor(() => expect(initiativeMocks.noteUserMood).toHaveBeenCalledOnce())
+
+      expect(removeContextWriterMock).toHaveBeenCalledWith('user-mood-shift')
+    }
+    finally {
+      cardMock.activeCard = undefined
+      topicNamingStreamMock.mockReset()
+    }
+  })
+
+  it('keeps no usual mood for a card with empathy alone', async () => {
+    initiativeMocks.noteUserMood.mockClear()
+    cardMock.activeCard = { extensions: { airi: { modules: { initiative: { empathy: true } } } } }
+    const asked = vi.fn()
+    topicNamingStreamMock.mockImplementationOnce(async ({ options }) => {
+      await options.onStreamEvent({ type: 'text-delta', text: 'sad' })
+      asked()
+    })
+    llmStreamMock.mockImplementationOnce(async (_model: string, _chatProvider: GenerationProvider, _messages: Conversation, options: StreamOptions) => {
+      await options.onStreamEvent?.({ type: 'text-delta', text: 'oh no' })
+      await options.onStreamEvent?.({ type: 'finish' })
+    })
+
+    try {
+      await useChatStore().send({ sessionId: 'session-1', text: 'my exam went badly' })
+      await vi.waitFor(() => expect(asked).toHaveBeenCalledOnce())
+      await new Promise(resolve => setTimeout(resolve, 0))
+
+      expect(initiativeMocks.noteUserMood).not.toHaveBeenCalled()
+    }
+    finally {
+      cardMock.activeCard = undefined
+      topicNamingStreamMock.mockReset()
     }
   })
 

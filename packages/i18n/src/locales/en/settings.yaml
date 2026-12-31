@@ -1167,6 +1167,29 @@ pages:
           The character decides for herself what she wants to ask or tell you
           later, and does it in a quiet moment. Uses one model call each time
           she thinks the conversation over.
+      learn-availability:
+        label: Learn when you are busy
+        description: >-
+          The character learns at which hours you answer when she speaks up, on
+          this device. At the hours when you usually do not, she speaks up less.
+      milestones:
+        label: Mark milestones
+        description: >-
+          The character counts the days on which you talk with her, on this
+          device. She can mark a milestone, such as a week in a row or a year
+          since you first talked.
+      notice-mood:
+        label: Notice a change in your mood
+        description: >-
+          The character learns your usual mood, on this device. On a day when
+          your messages feel lower or brighter than usual, she can take it into
+          account and ask about it once. Needs "Pick up your mood".
+      remind:
+        label: Keep reminders
+        description: >-
+          When you ask the character to remind you of something at a later
+          time, she keeps it on this device and tells you at that time. Uses
+          one model call for each of your messages.
     gaming-coplay:
       title: Co-play
       description: Play turn-based games with your character

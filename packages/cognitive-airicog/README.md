@@ -8,13 +8,13 @@ AiriCog provides a suite of building blocks for symbolic, probabilistic, and att
 
 | Module | Description |
 |---|---|
-| **Affect** | Mood that carries between turns and settles back to temperament, and opinions that form and stay |
+| **Affect** | Mood that carries between turns and settles back to temperament, opinions that form and stay, and attunement to the usual mood of the other party |
 | **AtomSpace** | Hypergraph-based knowledge representation (Nodes + Links) |
 | **Co-play** | Turn-based games with a partner: rules contract, turn-enforcing session, tic-tac-toe |
 | **ECAN** | Economic Attention Networks for cognitive resource allocation |
 | **PLN** | Probabilistic Logic Networks for uncertain reasoning |
 | **Initiative** | Turn-taking: when to take the floor during a lull or a return, when to give it back, when to stop answering another agent, and who carries the conversation (floor balance) |
-| **Memory** | What an experience was worth, how firmly it is still held, what resurfaces, the insights drawn from it (reflection), what is coming up (anticipation), when the other party comes and goes (routine), what a remark brings back (cued recall), what the other party usually talks about (expectation), and what she herself wants to do later (intentions) |
+| **Memory** | What an experience was worth, how firmly it is still held, what resurfaces, the insights drawn from it (reflection), what is coming up (anticipation), when the other party comes and goes (routine), what a remark brings back (cued recall), what the other party usually talks about (expectation), what she herself wants to do later (intentions), what she was asked to remind them of (reminders), how long the two have known each other (milestones), and at which hours the other party answers (availability) |
 | **Orchestration** | Multi-agent coordination and shared knowledge base |
 | **Ontogenesis** | Self-generating, evolving cognitive kernels |
 
@@ -344,6 +344,22 @@ drops an intention after she acts on it.
 
 `pace` multiplies her tempo from outside her mood. Above `1`, a silence
 presses on her sooner. See [Floor balance](#floor-balance-who-carries-the-conversation).
+
+#### Promises, milestones, and the mood of the other party
+
+Three more inputs come from what she keeps about the other party over time:
+
+| Input | Effect |
+| --- | --- |
+| `reminders` | Reminders the other party asked for, whose time has come. She gives one after a short pause (`kind: 'reminder'`). It reads the silence on `reminderSilenceScaleMs`, not on the scale of a lull. See [Reminders](#reminders-what-she-was-asked-to-tell). |
+| `milestones` | Milestones of the acquaintance reached today. She mentions the first one (`kind: 'milestone'`). See [Milestones](#milestones-how-long-they-have-known-each-other). |
+| `moodShift` | The other party seems lower or higher than usual. She remarks on it (`kind: 'mood-shift'`). See [Attunement](#attunement-the-usual-mood-of-the-other-party). |
+
+The caller drops a reminder after she gives it, marks a milestone after she
+mentions it, and omits `moodShift` for the rest of the day after she remarked.
+
+The threshold is the place for what the caller knows about the hour. See
+[Availability](#availability-when-the-other-party-answers).
 
 ### Floor balance (who carries the conversation)
 
@@ -759,6 +775,97 @@ How ready she is to act is ripening times fading:
 she does not say it in the same breath in which she formed it, and it falls
 over days. `shouldRetainIntention` drops one that faded.
 
+#### Reminders (what she was asked to tell)
+
+A reminder is a promise: the other party asked to be told something at a
+time. Before its time it is nothing. At its time it is due at once.
+
+```ts
+import { decideInitiative } from '@proj-airi/cognitive-airicog/initiative'
+import { asInitiativeReminders, createReminder } from '@proj-airi/cognitive-airicog/memory'
+
+const askedAt = Date.now()
+// A caller extracts the request and its time from a remark, for example with a model call.
+const reminder = createReminder({ id: 'r1', what: 'take the pizza out', minutesFromNow: 30 }, askedAt)
+const reminders = reminder ? [reminder] : []
+
+const later = askedAt + 30 * 60_000
+const decision = decideInitiative({
+  now: later,
+  lastInteractionAt: later - 10_000,
+  candidates: [],
+  reminders: asInitiativeReminders(reminders, later),
+})
+
+if (decision.act && decision.kind === 'reminder')
+  console.info('remind of', decision.what, 'late by', decision.lateMs)
+```
+
+A reminder that was not given on time is still worth giving, and the
+decision carries `lateMs`. Its aptness decays as `exp(-late / lateWindowMs)`:
+at the defaults she still gives one that is half a day late, and not one that
+is a day late. `shouldRetainReminder` drops one that is days late.
+
+#### Milestones (how long they have known each other)
+
+`noteConversationDay` counts the days with a conversation, and the days in a
+row. `dueMilestones` gives the milestones reached today:
+
+```ts
+import { createAcquaintance, dueMilestones, markMilestone, noteConversationDay } from '@proj-airi/cognitive-airicog/memory'
+
+let acquaintance = createAcquaintance()
+// The caller counts days, for example local calendar days.
+for (let day = 1; day <= 7; day += 1)
+  acquaintance = noteConversationDay(acquaintance, day)
+
+const [milestone] = dueMilestones(acquaintance, 7)
+console.info(milestone) // { id: 'streak:7@1', kind: 'streak', count: 7 }
+
+if (milestone)
+  acquaintance = markMilestone(acquaintance, milestone.id)
+```
+
+| Kind | Reached when | Defaults |
+| --- | --- | --- |
+| `streak` | The run of days in a row reaches a length | 3, 7, 14, 30, 50, 100, 200, 365 |
+| `days` | The count of days with a conversation reaches a number | 10, 25, 50, 100, 250, 500, 1000 |
+| `since` | The days since the first conversation reach a number, or passed it by at most `sinceGraceDays` | 30, 100, 365, 730, 1095 |
+
+A streak has its own id for each run, so a second week in a row counts again.
+
+#### Availability (when the other party answers)
+
+Each unprompted remark ends answered or ignored, at some hour of the day.
+`noteOutcome` keeps both counts for each hour, and `receptiveness` turns them
+into a factor for the threshold of initiative:
+
+```ts
+import { decideInitiative } from '@proj-airi/cognitive-airicog/initiative'
+import { createAvailability, noteOutcome, receptiveness } from '@proj-airi/cognitive-airicog/memory'
+
+let availability = createAvailability()
+for (let index = 0; index < 5; index += 1) {
+  availability = noteOutcome(availability, 14, false)
+  availability = noteOutcome(availability, 21, true)
+}
+
+const now = Date.now()
+const { factor } = receptiveness(availability, 14)
+const decision = decideInitiative(
+  { now, lastInteractionAt: now - 30_000, candidates: [{ atomId: 'the trip', salience: 0.6 }] },
+  { threshold: 0.25 * factor },
+)
+console.info(factor, decision.act)
+```
+
+The rate at an hour counts that hour and, at half weight, the hours next to
+it. It is mixed with the overall rate, so an hour with few outcomes stays
+near 1. The factor is `2 ^ (gain * (overallRate - rateAtHour))`, within
+`minFactor` and `maxFactor`. It is relative to the overall rate: how
+talkative she is in general belongs to
+[Temperament](#temperament-learning-how-readily-to-speak).
+
 ### Affect (mood between turns)
 
 `Emotion` is a display label picked per message, and an episode's `valence` is
@@ -808,6 +915,35 @@ console.info(heldOpinions(opinions)) // [{ subject: 'minecraft', attitude: ~0.5,
 
 Each feeling moves the attitude `learningRate` of the way toward it, so one
 bad talk does not undo many good ones. A subject met once has no opinion.
+
+#### Attunement (the usual mood of the other party)
+
+Mood is how she feels. Attunement is about how the other party feels, over
+days. A caller reads the feeling of each of their messages, for example with a
+model, and gives it as a valence:
+
+```ts
+import { asInitiativeMoodShift, createMoodBaseline, moodShift, noteUserValence } from '@proj-airi/cognitive-airicog/affect'
+
+let baseline = createMoodBaseline()
+// The caller counts days, for example local calendar days.
+for (let day = 1; day <= 10; day += 1) {
+  for (const valence of [0.45, 0, 0, 0.8])
+    baseline = noteUserValence(baseline, valence, day)
+}
+for (const valence of [-0.7, -0.7, 0, -0.35])
+  baseline = noteUserValence(baseline, valence, 11)
+
+console.info(moodShift(baseline, 11).direction) // 'lower'
+console.info(asInitiativeMoodShift(baseline, 11)) // { direction: 'lower', strength: ~0.58 }
+```
+
+Each day has a mean valence. Over days there is a usual one, with a usual
+spread. The distance of today from the usual is counted in spreads, and the
+strength of a shift is `tanh(distance / shiftScale)` times the evidence. The
+evidence is how many past days she has seen, times how many messages today
+has. So one sad message is not a low day, and a low day from someone whose
+days vary a lot counts for less. A lasting change becomes the new usual.
 
 ### Multi-agent orchestration
 

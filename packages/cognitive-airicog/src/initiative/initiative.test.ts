@@ -593,3 +593,95 @@ describe('decideInitiative pace', () => {
     expect(decideInitiative(stateWith({ pace: 100 }))).toMatchObject({ act: true, tempo: 4 })
   })
 })
+
+describe('decideInitiative reminder', () => {
+  const due = (overrides: Partial<InitiativeState> = {}) => stateWith({
+    candidates: [],
+    reminders: [{ id: 'reminder-1', what: 'call the dentist', salience: 1, lateMs: 0 }],
+    ...overrides,
+  })
+
+  it('gives a reminder whose time has come', () => {
+    expect(decideInitiative(due())).toMatchObject({ act: true, kind: 'reminder', reminderId: 'reminder-1', what: 'call the dentist', lateMs: 0 })
+  })
+
+  it('waits only for a short pause, where a subject needs a lull', () => {
+    // Five seconds after the other party spoke.
+    const pause = { lastInteractionAt: NOW - 5000 }
+
+    expect(decideInitiative(stateWith(pause)).act).toBe(false)
+    expect(decideInitiative(due(pause))).toMatchObject({ act: true, kind: 'reminder' })
+  })
+
+  it('does not talk over the other party', () => {
+    expect(decideInitiative(due({ lastInteractionAt: NOW - 500 })).act).toBe(false)
+  })
+
+  it('comes before a subject from the conversation', () => {
+    const decision = decideInitiative(due({ candidates: [{ atomId: 'the trip', salience: 0.9 }] }))
+
+    expect(decision).toMatchObject({ act: true, kind: 'reminder' })
+  })
+
+  it('drops a reminder that is too late to be apt', () => {
+    const decision = decideInitiative(due({ reminders: [{ id: 'reminder-1', what: 'call the dentist', salience: 0.1, lateMs: 100_000_000 }] }))
+
+    expect(decision).toMatchObject({ act: false, reason: 'below-threshold' })
+  })
+
+  it('reads a lateness that is not a number as on time', () => {
+    const decision = decideInitiative(due({ reminders: [{ id: 'reminder-1', what: 'call the dentist', salience: 1, lateMs: Number.NaN }] }))
+
+    expect(decision).toMatchObject({ act: true, kind: 'reminder', lateMs: 0 })
+  })
+})
+
+describe('decideInitiative milestone', () => {
+  it('mentions a milestone of the acquaintance in a lull', () => {
+    const decision = decideInitiative(stateWith({
+      candidates: [],
+      milestones: [{ id: 'streak:7@12', kind: 'streak', count: 7 }, { id: 'days:10', kind: 'days', count: 10 }],
+    }))
+
+    expect(decision).toMatchObject({ act: true, kind: 'milestone', milestoneId: 'streak:7@12', milestone: 'streak', count: 7 })
+  })
+
+  it('does not mention it while the conversation is live', () => {
+    const decision = decideInitiative(stateWith({
+      candidates: [],
+      lastInteractionAt: NOW - 1000,
+      milestones: [{ id: 'days:10', kind: 'days', count: 10 }],
+    }))
+
+    expect(decision.act).toBe(false)
+  })
+
+  it('never mentions one when its weight is below the threshold', () => {
+    const decision = decideInitiative(stateWith({
+      candidates: [],
+      milestones: [{ id: 'days:10', kind: 'days', count: 10 }],
+    }), { milestoneWeight: 0.1 })
+
+    expect(decision.act).toBe(false)
+  })
+})
+
+describe('decideInitiative mood-shift', () => {
+  it('remarks that the other party seems lower than usual', () => {
+    const decision = decideInitiative(stateWith({ candidates: [], moodShift: { direction: 'lower', strength: 0.7 } }))
+
+    expect(decision).toMatchObject({ act: true, kind: 'mood-shift', direction: 'lower', strength: 0.7 })
+  })
+
+  it('stays quiet about a faint shift', () => {
+    const decision = decideInitiative(stateWith({ candidates: [], moodShift: { direction: 'higher', strength: 0.1 } }))
+
+    expect(decision).toMatchObject({ act: false, reason: 'below-threshold' })
+  })
+
+  it('does not remark while the conversation is live', () => {
+    const decision = decideInitiative(stateWith({ candidates: [], lastInteractionAt: NOW - 1000, moodShift: { direction: 'lower', strength: 1 } }))
+
+    expect(decision.act).toBe(false)
+  })
+})

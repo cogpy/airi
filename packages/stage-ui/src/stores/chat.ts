@@ -32,6 +32,7 @@ import { useChatVision } from '../composables/vision/use-chat-vision'
 import { useVisionInference } from '../composables/vision/use-vision-inference'
 import { parseActEmotion } from '../libs/affect/act-emotion'
 import { createMoodTracker, emotionToAffectiveEvent, socialEventToAffectiveEvent, surpriseEvent } from '../libs/affect/mood-prompt'
+import { MOOD_SHIFT_CONTEXT_SOURCE_ID, moodShiftContextMessage } from '../libs/affect/mood-shift'
 import { describeOpinionsForPrompt } from '../libs/affect/opinion-prompt'
 import { contagionEvent, parseUserMood, userMoodConversation } from '../libs/affect/user-mood'
 import { chatAssetIdFrom, inlineConversationAssets, storeChatAttachments } from '../libs/chat-assets'
@@ -41,6 +42,7 @@ import { salienceWithSurprise } from '../libs/initiative/expectation'
 import { FLOOR_STANCE_CONTEXT_SOURCE_ID, floorStanceContextMessage, spokenText } from '../libs/initiative/floor-stance'
 import { parsePlanNote, planNotingConversation } from '../libs/initiative/plan-noting'
 import { heldInsights, insightsContextMessage, reflectionConversation } from '../libs/initiative/reflection'
+import { describeRemindersForPrompt, parseReminderNote, reminderNotingConversation } from '../libs/initiative/reminder-noting'
 import { parseTopicName, topicNamingConversation } from '../libs/initiative/topic-naming'
 import { syncedRoles } from '../libs/pinia/synced-context'
 import { createChatAnalyticsHooks, getProviderMode } from '../libs/product-signals/events/chat'
@@ -283,7 +285,8 @@ export const useChatStore = defineStore('chat', () => {
   // The emotion sample follows the character that answers, so it is set for each request.
   const emotionExample = shallowRef<string>()
   const opinionsLine = shallowRef<string>()
-  const runtimePrompt = useAiriRuntimePrompt({ moodLine: () => moodLine.value, opinionsLine: () => opinionsLine.value, emotionExample: () => emotionExample.value })
+  const remindersLine = shallowRef<string>()
+  const runtimePrompt = useAiriRuntimePrompt({ moodLine: () => moodLine.value, opinionsLine: () => opinionsLine.value, remindersLine: () => remindersLine.value, emotionExample: () => emotionExample.value })
   /**
    * The named subject of the user's last message in each session. Her
    * feelings while she answers count toward her opinion of it.
@@ -1113,6 +1116,11 @@ export const useChatStore = defineStore('chat', () => {
         opinionsLine.value = card?.extensions?.airi?.modules?.initiative?.opinions
           ? describeOpinionsForPrompt(initiativeStore.opinionsOf(personaOf(sessionId)))
           : undefined
+        // She gives a reminder in a lull, so she keeps them only while initiative is on.
+        const initiative = card?.extensions?.airi?.modules?.initiative
+        remindersLine.value = initiative?.enabled && initiative.remind
+          ? describeRemindersForPrompt(initiativeStore.remindersOf(personaOf(sessionId)), Date.now())
+          : undefined
         return createRuntimePromptContext(runtimePrompt.value)
       },
       createMinecraftContext,
@@ -1275,6 +1283,20 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   /**
+   * Asks the session character's model whether a remark asks for a reminder,
+   * and keeps it for her to give at its time. Only reached for cards that opt
+   * into `initiative.remind`, since it is an extra model call per turn. The
+   * reminder is dated from when the remark arrived.
+   */
+  async function noteReminder(sessionId: string, remark: string) {
+    const at = Date.now()
+    const reply = await completeText(sessionId, reminderNotingConversation(remark, at))
+    const found = reply === undefined ? undefined : parseReminderNote(reply)
+    if (found)
+      initiativeStore.noteReminder({ ...found, characterId: personaOf(sessionId) }, at)
+  }
+
+  /**
    * Puts the older memories that a user message brings back into the context
    * of the reply, for a card with `initiative.callbacks`. With nothing to bring
    * back, it removes the last copy, so an older message's memories do not stay.
@@ -1316,8 +1338,22 @@ export const useChatStore = defineStore('chat', () => {
   async function pickUpMood(sessionId: string, remark: string) {
     const reply = await completeText(sessionId, userMoodConversation(remark))
     const mood = reply === undefined ? undefined : parseUserMood(reply)
-    if (mood)
-      moodTracker.noteEvent(contagionEvent(emotionToAffectiveEvent(mood)))
+    if (!mood)
+      return
+
+    const felt = emotionToAffectiveEvent(mood)
+    moodTracker.noteEvent(contagionEvent(felt))
+
+    // A card with `initiative.noticeMood` also keeps the user's usual mood,
+    // and tells her replies when today sits far from it.
+    const characterId = personaOf(sessionId)
+    if (!cardStore.getCard(characterId)?.extensions?.airi?.modules?.initiative?.noticeMood)
+      return
+    const shift = moodShiftContextMessage(initiativeStore.noteUserMood({ valence: felt.valence, characterId }), Date.now())
+    if (shift)
+      chatContext.ingestContextMessage(shift)
+    else
+      chatContext.removeContextWriter(MOOD_SHIFT_CONTEXT_SOURCE_ID)
   }
 
   /**
@@ -1424,6 +1460,8 @@ export const useChatStore = defineStore('chat', () => {
       void pickUpMood(sessionId, remark).catch(() => {})
     if (initiative?.enabled && initiative.anticipate)
       void notePlan(sessionId, remark).catch(() => {})
+    if (initiative?.enabled && initiative.remind)
+      void noteReminder(sessionId, remark).catch(() => {})
     if (!initiative?.enabled || !initiative.nameTopics) {
       initiativeStore.remember({ topic: remark, characterId })
       void reflectIfDue(sessionId)

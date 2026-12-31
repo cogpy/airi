@@ -25,6 +25,12 @@ export interface AiriRuntimePromptOptions {
    */
   opinionsLine?: () => string | undefined
   /**
+   * That the character keeps reminders, and which ones she holds.
+   *
+   * Called per request. Returning `undefined` leaves the prompt as it was.
+   */
+  remindersLine?: () => string | undefined
+  /**
    * The sample reply that shows the model how to use emotion tokens.
    *
    * Called per request, so the sample follows the character that answers.
@@ -66,6 +72,10 @@ export function useAiriRuntimePrompt(options: AiriRuntimePromptOptions = {}) {
     const opinionsLine = options.opinionsLine?.()
     if (opinionsLine)
       sections.push(opinionsLine)
+
+    const remindersLine = options.remindersLine?.()
+    if (remindersLine)
+      sections.push(remindersLine)
 
     return sections.join('\n\n')
   })

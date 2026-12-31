@@ -21,6 +21,17 @@ import { createPLN } from './reasoning/pln'
 
 // Affect - Mood that carries between turns
 export {
+  asInitiativeMoodShift,
+  type AttunementConfig,
+  createDefaultAttunementConfig,
+  createMoodBaseline,
+  type MoodBaseline,
+  type MoodShift,
+  moodShift,
+  noteMoodRemarked,
+  noteUserValence,
+} from './affect/attunement'
+export {
   type AffectiveEvent,
   applyEvent,
   createDefaultMoodConfig,
@@ -147,7 +158,10 @@ export {
   type InitiativeDecision,
   type InitiativeHold,
   type InitiativeIntention,
+  type InitiativeMilestone,
+  type InitiativeMoodShift,
   type InitiativePlan,
+  type InitiativeReminder,
   type InitiativeState,
   initiativeTempo,
   type Lateness,
@@ -182,6 +196,15 @@ export {
   nextUpcoming,
   shouldRetainAnticipation,
 } from './memory/anticipation'
+export {
+  type Availability,
+  type AvailabilityConfig,
+  createAvailability,
+  createDefaultAvailabilityConfig,
+  noteOutcome,
+  type Receptiveness,
+  receptiveness,
+} from './memory/availability'
 export {
   createDefaultCueConfig,
   type CueConfig,
@@ -227,6 +250,15 @@ export {
   shouldRetainIntention,
 } from './memory/intention'
 export {
+  type Acquaintance,
+  createAcquaintance,
+  createDefaultMilestoneConfig,
+  dueMilestones,
+  markMilestone,
+  type MilestoneConfig,
+  noteConversationDay,
+} from './memory/milestone'
+export {
   createDefaultReflectionConfig,
   decideReflection,
   parseReflection,
@@ -236,6 +268,15 @@ export {
   reflectionPrompt,
   type ReflectionState,
 } from './memory/reflection'
+export {
+  asInitiativeReminders,
+  createDefaultReminderConfig,
+  createReminder,
+  type Reminder,
+  type ReminderConfig,
+  reminderSalience,
+  shouldRetainReminder,
+} from './memory/reminder'
 export {
   arrivalTiming,
   type ArrivalTiming,

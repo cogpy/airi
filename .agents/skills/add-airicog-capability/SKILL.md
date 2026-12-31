@@ -138,6 +138,13 @@ it, `vitest run` inside the package inherits the root config and crashes with
   `cardStore.getModules(characterId).consciousness`. The selected card and the
   global `activeModel` can belong to another window's choice. A side model
   call, such as topic naming or reflection, uses the session's model.
+  Per-character state follows the same rule: pass the session's character id
+  to store helpers such as `associationsOf`, or they read the selected card's
+  memory.
+- **A named subject arrives one message late.** With `nameTopics`, the model
+  names the subject of a message after her reply to it has started. A
+  capability that reacts to subjects counts the earlier messages, and its
+  prompt text must still make sense when the user has moved on.
 - **Run timers in the leader window only.** The character orchestrator starts
   its consumers with `initialize(syncedPinia)`, and only the leader runs them.
   Start a lull timer or another loop in `startConsumers` and stop it in
@@ -182,8 +189,13 @@ pnpm -F @proj-airi/stage-ui exec vitest run src/stores/modules/<name>.test.ts
 npx --no-install moeru-lint <files…>
 
 # what CI's typecheck job actually runs, across the whole monorepo
-pnpm run typecheck
+pnpm run typecheck --concurrency=2
 ```
+
+The full root typecheck at default concurrency can run out of memory in a
+shared container. The system then kills it with exit code 129. Run it again at
+`--concurrency=2`, or `1` if that also fails. Do not report it as passed until
+a run finishes.
 
 `check-exports.mjs` belongs to the
 [`verify-package-public-api`](../verify-package-public-api/SKILL.md) skill: it
@@ -210,8 +222,15 @@ export, `dist/` is out of date until you build again.
 lock, takes the unlocked path locally and the locked path in CI. To reproduce
 a CI-only failure, add a minimal `navigator.locks` stand-in at the top of the
 test file, run it, and remove it before you commit. A test that holds a lock
-must release it in `afterEach`, or the next test cannot take it. If a test
-fails here, run it on unchanged `main` before you call it yours.
+must release it in `afterEach`, or the next test cannot take it.
+
+**Some failures are known and not yours.** `chat.contract.test.ts >
+routes cancellation from a follower window to the leader runtime` needs
+`navigator.locks`. It fails locally on unchanged `main` and passes in CI. For
+any other local failure, test unchanged `main` before you call it yours.
+Use `git worktree add <dir> origin/main` or `git show origin/main:<path>` for
+that. Do not use `git stash`: all worktrees of a repository share one stash,
+so a parallel run can pop your changes or give you its own.
 
 Use generous timeouts: stage-ui typecheck and the repo-wide typecheck each take
 minutes. In a fresh container `node_modules` can be empty. Install first with
@@ -285,4 +304,6 @@ what.
 | A side model call uses the wrong model, or a card setting applies to the wrong session | It read the selected card or the global `activeModel` | Read the session's character: `getCard(personaOf(sessionId))` and `getModules(characterId)` |
 | Orchestrator tests: `initialize` expects 1 argument, or a loop never starts | The orchestrator starts consumers only in the leader | Pass a leadership runtime that reports leader. Start loops in `startConsumers` |
 | After a rebase, a README or other file lost upstream sections | `git checkout --theirs` (or `--ours`) on a whole path took one side of every conflict | Resolve each conflict by hand. Rebuild the file from `origin/main` plus your section if it happened |
+| Your changes vanished, or another task's changes appeared, after `git stash pop` | All worktrees share one stash, and a parallel run popped yours | Never stash. Recover from the orphaned `WIP on <branch>` commit with `git stash apply <sha>`, then check the diff |
+| Root typecheck ends with exit code 129 and no type error | The system killed it for lack of memory | `pnpm run typecheck --concurrency=2` |
 | A commit you know was merged "isn't in main" | Shallow clone, or it genuinely isn't | `git ls-tree` the tip; deepen with `--depth` before trusting ancestry |

@@ -466,3 +466,130 @@ describe('decideInitiative late-night', () => {
     expect(decideInitiative(lateState({ lateness: { pastUsualMs: Number.NaN, confidence: 0.8 } })).act).toBe(false)
   })
 })
+
+describe('decideInitiative send-off', () => {
+  const HOUR = 3_600_000
+
+  it('mentions a plan that starts soon, during a lull', () => {
+    const decision = decideInitiative(stateWith({
+      candidates: [],
+      upcoming: [{ id: 'plan-1', what: 'job interview', salience: 0.8, dueInMs: HOUR }],
+    }))
+
+    expect(decision).toMatchObject({ act: true, kind: 'send-off', planId: 'plan-1', what: 'job interview', dueInMs: HOUR })
+  })
+
+  it('stays quiet about a plan that is still far ahead', () => {
+    const decision = decideInitiative(stateWith({
+      candidates: [],
+      upcoming: [{ id: 'plan-1', what: 'job interview', salience: 0.02, dueInMs: 12 * HOUR }],
+    }))
+
+    expect(decision).toMatchObject({ act: false, reason: 'below-threshold' })
+  })
+
+  it('does not mention it while the conversation is live', () => {
+    const decision = decideInitiative(stateWith({
+      candidates: [],
+      lastInteractionAt: NOW - 1000,
+      upcoming: [{ id: 'plan-1', what: 'job interview', salience: 1, dueInMs: HOUR }],
+    }))
+
+    expect(decision.act).toBe(false)
+  })
+})
+
+describe('decideInitiative intention', () => {
+  it('acts on what she wants to do, during a lull', () => {
+    const decision = decideInitiative(stateWith({
+      candidates: [],
+      intentions: [{ id: 'intention-1', what: 'I want to ask about their sister.', salience: 0.9 }],
+    }))
+
+    expect(decision).toMatchObject({ act: true, kind: 'intention', intentionId: 'intention-1', what: 'I want to ask about their sister.' })
+  })
+
+  it('acts on the one she is most ready for', () => {
+    const decision = decideInitiative(stateWith({
+      candidates: [],
+      intentions: [
+        { id: 'unripe', what: 'I want to show them a song.', salience: 0.3 },
+        { id: 'ripe', what: 'I want to ask about their sister.', salience: 0.9 },
+      ],
+    }))
+
+    expect(decision).toMatchObject({ act: true, kind: 'intention', intentionId: 'ripe' })
+  })
+
+  it('holds an intention that has not ripened', () => {
+    const decision = decideInitiative(stateWith({
+      candidates: [],
+      intentions: [{ id: 'unripe', what: 'I want to show them a song.', salience: 0.1 }],
+    }))
+
+    expect(decision).toMatchObject({ act: false, reason: 'below-threshold' })
+  })
+})
+
+describe('decideInitiative expected', () => {
+  it('asks about a subject the other party usually brings up', () => {
+    const decision = decideInitiative(stateWith({
+      candidates: [],
+      expected: [{ subject: 'work', expectation: 0.6 }],
+    }))
+
+    expect(decision).toMatchObject({ act: true, kind: 'expected', topicAtomId: 'work', expectation: 0.6, novelty: 1 })
+  })
+
+  it('does not ask again right after asking', () => {
+    const decision = decideInitiative(stateWith({
+      candidates: [],
+      expected: [{ subject: 'work', expectation: 0.9 }],
+      recentlyRaised: [{ atomId: 'work', at: NOW - 60_000 }],
+    }))
+
+    expect(decision.act).toBe(false)
+  })
+
+  it('prefers a firmly held subject from the conversation', () => {
+    const decision = decideInitiative(stateWith({
+      candidates: [{ atomId: 'the trip', salience: 0.9 }],
+      expected: [{ subject: 'work', expectation: 0.5 }],
+    }))
+
+    expect(decision).toMatchObject({ act: true, kind: 'topic', topicAtomId: 'the trip' })
+  })
+})
+
+describe('decideInitiative pace', () => {
+  // 20 seconds of silence: with the default scale, the pressure is about 0.36.
+  const shortLull = (overrides: Partial<InitiativeState> = {}) => stateWith({
+    lastInteractionAt: NOW - 20_000,
+    candidates: [{ atomId: 'atom_topic', salience: 0.6 }],
+    ...overrides,
+  })
+
+  it('makes a silence press sooner above 1', () => {
+    expect(decideInitiative(shortLull()).act).toBe(false)
+    expect(decideInitiative(shortLull({ pace: 1.5 }))).toMatchObject({ act: true, kind: 'topic', tempo: 1.5 })
+  })
+
+  it('makes her wait longer below 1', () => {
+    const lull = { lastInteractionAt: NOW - 30_000 }
+
+    expect(decideInitiative(shortLull(lull)).act).toBe(true)
+    expect(decideInitiative(shortLull({ ...lull, pace: 0.7 })).act).toBe(false)
+  })
+
+  it('multiplies the tempo of her mood', () => {
+    const decision = decideInitiative(stateWith({ arousal: 1, pace: 1.5 }))
+
+    expect(decision.act && decision.tempo).toBeCloseTo(initiativeTempo(1) * 1.5)
+  })
+
+  it('ignores a pace that is not a positive number, and caps an extreme one', () => {
+    expect(decideInitiative(stateWith({ pace: Number.NaN }))).toMatchObject({ act: true, tempo: 1 })
+    expect(decideInitiative(stateWith({ pace: -2 }))).toMatchObject({ act: true, tempo: 1 })
+    expect(decideInitiative(stateWith({ pace: 100 }))).toMatchObject({ act: true, tempo: 4 })
+  })
+})

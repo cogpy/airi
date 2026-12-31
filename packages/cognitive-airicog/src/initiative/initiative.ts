@@ -80,6 +80,45 @@ export interface Lateness {
 }
 
 /**
+ * Something the other party said was coming up, and that has not started yet.
+ * Typically from `asUpcomingPlans` of the memory module.
+ */
+export interface UpcomingPlan {
+  /** Identifies the plan, so the caller can mark it after she mentions it. */
+  id: string
+  /** What is coming up, in a few words. */
+  what: string
+  /** How apt mentioning it is now, `0` to `1`. Values outside are clamped. */
+  salience: number
+  /** Milliseconds until it starts. */
+  dueInMs: number
+}
+
+/**
+ * Something she decided she wants to do, ask, or tell.
+ * Typically from `asInitiativeIntentions` of the memory module.
+ */
+export interface InitiativeIntention {
+  /** Identifies the intention, so the caller can drop it after she acts on it. */
+  id: string
+  /** What she wants to do, in her own words. */
+  what: string
+  /** How ready she is to act on it now, `0` to `1`. Values outside are clamped. */
+  salience: number
+}
+
+/**
+ * A subject the other party usually brings up, and has not brought up yet.
+ * Typically from `missingSubjects` of the memory module.
+ */
+export interface ExpectedSubject {
+  /** The subject, as a name she can say. */
+  subject: string
+  /** How much she expects it by now, `0` to `1`. Values outside are clamped. */
+  expectation: number
+}
+
+/**
  * A draw for the chance mode of {@link decideInitiative}.
  *
  * Supplied by the caller, like the clock, so the decision stays pure: a test
@@ -148,6 +187,27 @@ export interface InitiativeState {
   lateness?: Lateness
   /** When she last remarked on the late hour. Omit if never. */
   lastLateNightAt?: number
+  /**
+   * Plans of the other party that have not started yet. Enables a send-off
+   * shortly before one starts. The caller marks a plan after she mentions it.
+   */
+  upcoming?: readonly UpcomingPlan[]
+  /**
+   * Things she decided she wants to do. Enables acting on one in a lull. The
+   * caller drops an intention after she acts on it.
+   */
+  intentions?: readonly InitiativeIntention[]
+  /**
+   * Subjects the other party usually brings up and has not yet. Enables
+   * asking about one. The caller notes the subject as asked after she does.
+   */
+  expected?: readonly ExpectedSubject[]
+  /**
+   * A multiplier on her tempo from outside her mood, for example from who
+   * carries the conversation. Above `1`, a silence presses on her sooner.
+   * Omit to leave timing to her mood. Clamped to `0.25` to `4`.
+   */
+  pace?: number
   /**
    * A draw for the chance mode. Omit for the threshold mode, where she speaks
    * as soon as the urge reaches the threshold.
@@ -400,6 +460,48 @@ export type InitiativeDecision
       confidence: number
       tempo: number
     }
+    | {
+      act: true
+      /** A plan of the other party starts soon, and she mentions it before it does. */
+      kind: 'send-off'
+      topicAtomId?: undefined
+      /** The plan she mentions. */
+      planId: string
+      /** What the plan is, in a few words. */
+      what: string
+      /** Milliseconds until it starts. */
+      dueInMs: number
+      urge: number
+      silencePressure: number
+      salience: number
+      tempo: number
+    }
+    | {
+      act: true
+      /** She acts on something she decided she wants to do. */
+      kind: 'intention'
+      topicAtomId?: undefined
+      /** The intention she acts on. */
+      intentionId: string
+      /** What she wants to do, in her own words. */
+      what: string
+      urge: number
+      silencePressure: number
+      salience: number
+      tempo: number
+    }
+    | {
+      act: true
+      /** The other party usually brings up a subject and has not yet. She asks about it. */
+      kind: 'expected'
+      /** The subject she asks about. */
+      topicAtomId: string
+      urge: number
+      silencePressure: number
+      expectation: number
+      novelty: number
+      tempo: number
+    }
 
 type InitiativeAct = Extract<InitiativeDecision, { act: true }>
 
@@ -495,6 +597,13 @@ export function initiativeTempo(arousal: number | undefined, config: Partial<Ini
   return 2 ** (resolved.arousalGain * (clampUnit(arousal) - resolved.restingArousal))
 }
 
+/** The pace a caller supplies, kept within a factor of four either way. `1` when omitted or invalid. */
+function paceOf(pace: number | undefined): number {
+  if (pace === undefined || !Number.isFinite(pace) || pace <= 0)
+    return 1
+  return Math.min(4, Math.max(0.25, pace))
+}
+
 /**
  * The best act available, before the threshold or the chance draw decides.
  *
@@ -509,6 +618,10 @@ export function initiativeTempo(arousal: number | undefined, config: Partial<Ini
  * - activity: boredom × `activityWeight` × novelty of suggesting one.
  * - late-night: silence pressure × lateness × confidence in the habit ×
  *   novelty of remarking on it.
+ * - send-off: silence pressure × how apt mentioning the plan is.
+ * - intention: silence pressure × how ready she is to act on it.
+ * - expected: silence pressure × how much she expects the subject × novelty
+ *   of the subject.
  */
 function bestAct(state: InitiativeState, config: InitiativeConfig, tempo: number): InitiativeAct | undefined {
   const silenceMs = Math.max(0, state.now - state.lastInteractionAt) * tempo
@@ -570,6 +683,22 @@ function bestAct(state: InitiativeState, config: InitiativeConfig, tempo: number
     consider({ act: true, kind: 'late-night', pastUsualMs: lateness.pastUsualMs, urge: silencePressure * late * confidence * novelty, silencePressure, confidence, tempo })
   }
 
+  for (const plan of state.upcoming ?? []) {
+    const salience = clampUnit(plan.salience)
+    consider({ act: true, kind: 'send-off', planId: plan.id, what: plan.what, dueInMs: plan.dueInMs, urge: silencePressure * salience, silencePressure, salience, tempo })
+  }
+
+  for (const intention of state.intentions ?? []) {
+    const salience = clampUnit(intention.salience)
+    consider({ act: true, kind: 'intention', intentionId: intention.id, what: intention.what, urge: silencePressure * salience, silencePressure, salience, tempo })
+  }
+
+  for (const expected of state.expected ?? []) {
+    const expectation = clampUnit(expected.expectation)
+    const novelty = noveltyOf(expected.subject, state, config)
+    consider({ act: true, kind: 'expected', topicAtomId: expected.subject, urge: silencePressure * expectation * novelty, silencePressure, expectation, novelty, tempo })
+  }
+
   return best
 }
 
@@ -596,7 +725,7 @@ function fires(urge: number, chance: InitiativeChance, config: InitiativeConfig)
 /**
  * Decides whether to speak unprompted, and on what.
  *
- * Seven kinds of act compete, and the most urgent one wins:
+ * Ten kinds of act compete, and the most urgent one wins:
  * - `topic` picks up a subject that came up earlier. Its urge is the product
  *   of how long the silence has run, how much attention the subject holds,
  *   and how fresh it is. A product rather than a sum, because each term is a
@@ -608,8 +737,11 @@ function fires(urge: number, chance: InitiativeChance, config: InitiativeConfig)
  * - `check-in` asks how a plan of the other party went. Only with `plans`.
  * - `activity` suggests something to do together after a long lull. Only with `activities`.
  * - `late-night` remarks on the late hour. Only with `lateness`.
+ * - `send-off` mentions a plan of the other party shortly before it starts. Only with `upcoming`.
+ * - `intention` acts on something she decided she wants to do. Only with `intentions`.
+ * - `expected` asks about a subject the other party usually brings up. Only with `expected`.
  *
- * Arousal scales how fast every silence presses on her. Without a `chance`
+ * Arousal scales how fast every silence presses on her, and `pace` scales it further. Without a `chance`
  * draw, she speaks when the urge reaches the threshold. With one, the urge
  * sets a rate, and the draw decides whether she speaks now.
  */
@@ -626,7 +758,7 @@ export function decideInitiative(
     return { act: false, reason: 'refractory', urge: 0 }
   }
 
-  const best = bestAct(state, resolved, initiativeTempo(state.arousal, resolved))
+  const best = bestAct(state, resolved, initiativeTempo(state.arousal, resolved) * paceOf(state.pace))
   if (best === undefined)
     return { act: false, reason: 'no-candidates', urge: 0 }
 

@@ -212,6 +212,28 @@ export interface AiriExtension {
        * follows a little. Costs one model call for each user message.
        */
       empathy?: boolean
+      /**
+       * When on, she can mention a plan of the user shortly before it starts,
+       * for example to wish them luck. Needs `anticipate`, which notes the plans.
+       */
+      lookForward?: boolean
+      /**
+       * When on, she learns which subjects the user usually brings up, on
+       * this device. A subject against that habit surprises her, and she can
+       * ask about a usual subject that has not come up. Needs `nameTopics`.
+       */
+      expectSubjects?: boolean
+      /**
+       * When on, she reads who carries the conversation. She takes the lead
+       * when the user answers briefly, and stays with the user when they drive.
+       */
+      leadOrFollow?: boolean
+      /**
+       * When on, she forms intentions of her own from the conversation, such
+       * as a question she wants to ask, and acts on one in a later lull.
+       * Costs one model call each time she reflects.
+       */
+      intend?: boolean
     }
 
     /** Prompt text that this card gives in place of the built-in text. */

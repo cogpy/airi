@@ -1144,6 +1144,29 @@ pages:
         description: >-
           The character reads the mood of your messages, and her own mood
           follows a little. Uses one model call for each of your messages.
+      look-forward:
+        label: Look forward to your plans
+        description: >-
+          Shortly before something you told her about starts, the character can
+          mention it, for example to wish you luck. Needs "Remember your plans".
+      expect-subjects:
+        label: Learn what you usually talk about
+        description: >-
+          The character learns which subjects you bring up most days, on this
+          device. An unusual subject surprises her, and she can ask about a
+          usual one that has not come up. Needs "Name the subject of each message".
+      lead-or-follow:
+        label: Lead or follow the conversation
+        description: >-
+          The character reads who carries the conversation. When you answer
+          briefly, she takes the lead and speaks up sooner. When you drive, she
+          stays with what you bring.
+      intend:
+        label: Form intentions of her own
+        description: >-
+          The character decides for herself what she wants to ask or tell you
+          later, and does it in a quiet moment. Uses one model call each time
+          she thinks the conversation over.
     gaming-coplay:
       title: Co-play
       description: Play turn-based games with your character

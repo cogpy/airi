@@ -126,14 +126,27 @@ export {
 } from './initiative/conversation-guard'
 
 export {
+  createDefaultFloorConfig,
+  createFloorBalance,
+  type FloorBalance,
+  type FloorConfig,
+  type FloorStance,
+  floorStance,
+  noteTurn,
+  turnEffort,
+} from './initiative/floor'
+
+export {
   candidatesFromFocus,
   createDefaultInitiativeConfig,
   decideInitiative,
+  type ExpectedSubject,
   type InitiativeCandidate,
   type InitiativeChance,
   type InitiativeConfig,
   type InitiativeDecision,
   type InitiativeHold,
+  type InitiativeIntention,
   type InitiativePlan,
   type InitiativeState,
   initiativeTempo,
@@ -142,6 +155,7 @@ export {
   type RaisedTopic,
   type ReturnedPresence,
   type UnansweredInitiative,
+  type UpcomingPlan,
 } from './initiative/initiative'
 
 export {
@@ -158,10 +172,14 @@ export {
 export {
   type Anticipation,
   type AnticipationConfig,
+  anticipationImminence,
   anticipationSalience,
   asInitiativePlans,
+  asUpcomingPlans,
   createAnticipation,
   createDefaultAnticipationConfig,
+  markSentOff,
+  nextUpcoming,
   shouldRetainAnticipation,
 } from './memory/anticipation'
 export {
@@ -184,6 +202,30 @@ export {
   rehearse,
   shouldRetain,
 } from './memory/episodic'
+export {
+  createDefaultExpectationConfig,
+  createSubjectHabits,
+  type ExpectationConfig,
+  missingSubjects,
+  noteAsked,
+  noteSubject,
+  type SubjectHabit,
+  type SubjectHabits,
+  type SubjectSurprise,
+  subjectSurprise,
+} from './memory/expectation'
+export {
+  asInitiativeIntentions,
+  createDefaultIntentionConfig,
+  formIntentions,
+  holdIntentions,
+  type Intention,
+  type IntentionConfig,
+  intentionPrompt,
+  intentionSalience,
+  parseIntentions,
+  shouldRetainIntention,
+} from './memory/intention'
 export {
   createDefaultReflectionConfig,
   decideReflection,

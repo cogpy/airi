@@ -295,6 +295,9 @@ const initiativeMocks = vi.hoisted(() => {
     recallFor: vi.fn((): unknown[] => []),
     noteFeeling: vi.fn(),
     opinionsOf: vi.fn((): unknown[] => []),
+    noteSubject: vi.fn((): number => 0),
+    noteTurnEffort: vi.fn((): unknown => ({ stance: 'balanced', theirEffort: 0.4, herEffort: 0.4, share: 0.5, confidence: 0.8, pace: 1 })),
+    recordIntentions: vi.fn(),
     recordEpisode: vi.fn(),
     remember: vi.fn(),
     episodes: [] as { id: string, atomId?: string, at: number, salience: number, kind?: 'experience' | 'reflection' }[],
@@ -1586,6 +1589,99 @@ describe('chat store contract', () => {
     }
   })
 
+  it('tells her that the conversation rests on her, for a card that leads or follows', async () => {
+    initiativeMocks.noteTurnEffort.mockClear()
+    initiativeMocks.noteTurnEffort.mockReturnValueOnce({ stance: 'lead', theirEffort: 0.05, herEffort: 0.5, share: 0.9, confidence: 0.8, pace: 1.5 })
+    ingestContextMessageMock.mockClear()
+    cardMock.activeCard = { extensions: { airi: { modules: { initiative: { leadOrFollow: true } } } } }
+    llmStreamMock.mockImplementationOnce(async (_model: string, _chatProvider: GenerationProvider, _messages: Conversation, options: StreamOptions) => {
+      await options.onStreamEvent?.({ type: 'text-delta', text: '<|ACT:{"emotion":"curious"}|> What did you do today?' })
+      await options.onStreamEvent?.({ type: 'finish' })
+    })
+
+    try {
+      await useChatStore().send({ sessionId: 'session-1', text: 'ok' })
+
+      expect(initiativeMocks.noteTurnEffort).toHaveBeenNthCalledWith(1, { speaker: 'other', text: 'ok', characterId: 'alice' })
+      const stance = ingestContextMessageMock.mock.calls.map(([message]) => message).find(message => message.metadata?.source?.id === 'floor-stance')
+      expect(stance?.text).toContain('the user has answered briefly')
+      // Her reply counts as her side, without the marker for her expression.
+      expect(initiativeMocks.noteTurnEffort).toHaveBeenNthCalledWith(2, { speaker: 'self', text: ' What did you do today?', characterId: 'alice' })
+    }
+    finally {
+      cardMock.activeCard = undefined
+    }
+  })
+
+  it('reads nothing about who carries the conversation for a card that does not ask', async () => {
+    initiativeMocks.noteTurnEffort.mockClear()
+    removeContextWriterMock.mockClear()
+    llmStreamMock.mockImplementationOnce(async (_model: string, _chatProvider: GenerationProvider, _messages: Conversation, options: StreamOptions) => {
+      await options.onStreamEvent?.({ type: 'text-delta', text: 'hi' })
+      await options.onStreamEvent?.({ type: 'finish' })
+    })
+
+    await useChatStore().send({ sessionId: 'session-1', text: 'ok' })
+
+    expect(initiativeMocks.noteTurnEffort).not.toHaveBeenCalled()
+    expect(removeContextWriterMock).toHaveBeenCalledWith('floor-stance')
+  })
+
+  it('is roused by a subject the user does not usually bring up, and remembers it more firmly', async () => {
+    initiativeMocks.useMoodSource.mockClear()
+    initiativeMocks.recordEpisode.mockClear()
+    initiativeMocks.noteSubject.mockClear()
+    initiativeMocks.noteSubject.mockReturnValueOnce(0.8)
+    cardMock.activeCard = { extensions: { airi: { modules: { initiative: { enabled: true, nameTopics: true, expectSubjects: true } } } } }
+    topicNamingStreamMock.mockImplementationOnce(async ({ options }) => {
+      await options.onStreamEvent({ type: 'text-delta', text: 'chess' })
+    })
+    llmStreamMock.mockImplementationOnce(async (_model: string, _chatProvider: GenerationProvider, _messages: Conversation, options: StreamOptions) => {
+      await options.onStreamEvent?.({ type: 'text-delta', text: 'since when?' })
+      await options.onStreamEvent?.({ type: 'finish' })
+    })
+
+    try {
+      const store = useChatStore()
+      const arousal = initiativeMocks.useMoodSource.mock.calls[0]?.[0] as () => number
+      const resting = arousal()
+      await store.send({ sessionId: 'session-1', text: 'I joined a chess club' })
+      await vi.waitFor(() => expect(initiativeMocks.recordEpisode).toHaveBeenCalledOnce())
+
+      expect(initiativeMocks.noteSubject).toHaveBeenCalledWith({ subject: 'chess', characterId: 'alice' }, expect.any(Number))
+      expect(initiativeMocks.recordEpisode).toHaveBeenCalledWith({ topic: 'chess', characterId: 'alice', salience: expect.closeTo(0.88) }, expect.any(Number))
+      expect(arousal()).toBeGreaterThan(resting)
+    }
+    finally {
+      cardMock.activeCard = undefined
+      topicNamingStreamMock.mockReset()
+    }
+  })
+
+  it('learns no usual subjects for a card that does not ask', async () => {
+    initiativeMocks.noteSubject.mockClear()
+    initiativeMocks.recordEpisode.mockClear()
+    cardMock.activeCard = { extensions: { airi: { modules: { initiative: { enabled: true, nameTopics: true } } } } }
+    topicNamingStreamMock.mockImplementationOnce(async ({ options }) => {
+      await options.onStreamEvent({ type: 'text-delta', text: 'chess' })
+    })
+    llmStreamMock.mockImplementationOnce(async (_model: string, _chatProvider: GenerationProvider, _messages: Conversation, options: StreamOptions) => {
+      await options.onStreamEvent?.({ type: 'text-delta', text: 'nice' })
+      await options.onStreamEvent?.({ type: 'finish' })
+    })
+
+    try {
+      await useChatStore().send({ sessionId: 'session-1', text: 'I joined a chess club' })
+      await vi.waitFor(() => expect(initiativeMocks.recordEpisode).toHaveBeenCalledOnce())
+
+      expect(initiativeMocks.noteSubject).not.toHaveBeenCalled()
+    }
+    finally {
+      cardMock.activeCard = undefined
+      topicNamingStreamMock.mockReset()
+    }
+  })
+
   it('names the subject of a remark for a card that opts into nameTopics', async () => {
     // A card that pays for naming should remember "the job interview", so
     // later mentions reinforce one memory instead of each remark standing alone.
@@ -1634,6 +1730,7 @@ describe('chat store contract', () => {
       initiativeMocks.episodes = rememberedRemarks(5)
       initiativeMocks.lastReflectionAt = undefined
       initiativeMocks.recordReflection.mockClear()
+      initiativeMocks.recordIntentions.mockClear()
       ingestContextMessageMock.mockClear()
       topicNamingStreamMock.mockReset()
     })
@@ -1668,6 +1765,55 @@ describe('chat store contract', () => {
 
       expect(topicNamingStreamMock).not.toHaveBeenCalled()
       expect(initiativeMocks.recordReflection).not.toHaveBeenCalled()
+    })
+
+    it('asks what she wants to do later for a card that forms intentions, without reflecting', async () => {
+      cardMock.activeCard = { name: 'Vexa', extensions: { airi: { modules: { initiative: { enabled: true, intend: true } } } } }
+      topicNamingStreamMock.mockImplementationOnce(async ({ options }) => {
+        await options.onStreamEvent({ type: 'text-delta', text: '- I want to ask how their cat is doing.' })
+      })
+      replyOnce()
+
+      await useChatStore().send({ sessionId: 'session-1', text: 'my cat knocked over my coffee again' })
+      await vi.waitFor(() => expect(initiativeMocks.recordReflection).toHaveBeenCalledOnce())
+
+      expect(initiativeMocks.recordIntentions).toHaveBeenCalledWith(['I want to ask how their cat is doing.'], expect.any(Number), 'alice')
+      const asked = String(topicNamingStreamMock.mock.calls[0]![0].conversation.turns[0].content[0].text)
+      expect(asked).toContain('You are Vexa.')
+      expect(asked).toContain('of your own accord')
+      // Only the intentions were asked for. The moment still counts as done.
+      expect(topicNamingStreamMock).toHaveBeenCalledOnce()
+      expect(initiativeMocks.recordReflection).toHaveBeenCalledWith([], expect.any(Number), 'alice')
+    })
+
+    it('asks for intentions and for insights, for a card with both', async () => {
+      cardMock.activeCard = { extensions: { airi: { modules: { initiative: { enabled: true, reflect: true, intend: true } } } } }
+      topicNamingStreamMock
+        .mockImplementationOnce(async ({ options }) => {
+          await options.onStreamEvent({ type: 'text-delta', text: 'I want to ask how their cat is doing.' })
+        })
+        .mockImplementationOnce(async ({ options }) => {
+          await options.onStreamEvent({ type: 'text-delta', text: 'They like cats.' })
+        })
+      replyOnce()
+
+      await useChatStore().send({ sessionId: 'session-1', text: 'my cat knocked over my coffee again' })
+      await vi.waitFor(() => expect(initiativeMocks.recordReflection).toHaveBeenCalledOnce())
+
+      expect(initiativeMocks.recordIntentions).toHaveBeenCalledWith(['I want to ask how their cat is doing.'], expect.any(Number), 'alice')
+      const [insights] = initiativeMocks.recordReflection.mock.calls[0]!
+      expect(insights.map(insight => insight.atomId)).toEqual(['They like cats.'])
+    })
+
+    it('forms no intentions while initiative is off, because she cannot act on them', async () => {
+      cardMock.activeCard = { extensions: { airi: { modules: { initiative: { intend: true } } } } }
+      replyOnce()
+
+      await useChatStore().send({ sessionId: 'session-1', text: 'hello again' })
+      await new Promise(resolve => setTimeout(resolve, 0))
+
+      expect(topicNamingStreamMock).not.toHaveBeenCalled()
+      expect(initiativeMocks.recordIntentions).not.toHaveBeenCalled()
     })
 
     it('marks a failed reflection as done so the model is not asked again at once', async () => {

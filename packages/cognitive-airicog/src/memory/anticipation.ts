@@ -7,11 +7,15 @@
  * no sense. Right after it, asking is at its most apt, and the moment passes
  * within days.
  *
+ * The time before the plan has its own moment too. Shortly before it starts,
+ * mentioning it is apt: a wish of luck, or a reminder. That moment grows as
+ * the start comes near, and it ends when the plan starts.
+ *
  * Like the rest of the memory module, it does no storage and no language work.
  * A caller extracts the plan and its time from a remark, and stores the result.
  */
 
-import type { InitiativePlan } from '../initiative/initiative'
+import type { InitiativePlan, UpcomingPlan } from '../initiative/initiative'
 
 /**
  * Something the other party said was coming up.
@@ -24,6 +28,8 @@ export interface Anticipation {
   dueAt: number
   /** Epoch milliseconds at which the character noted it. */
   notedAt: number
+  /** Epoch milliseconds at which she mentioned it before it started. Omit if she has not. */
+  sentOffAt?: number
 }
 
 export interface AnticipationConfig {
@@ -62,6 +68,20 @@ export interface AnticipationConfig {
    * @default 120
    */
   maxWhatLength: number
+  /**
+   * Time after the plan was noted at which mentioning it again becomes ~63%
+   * apt. Right after the other party told her, she has just answered it.
+   *
+   * @default 1800000
+   */
+  settleMs: number
+  /**
+   * Time before the start at which the aptness of a send-off is ~37%. At the
+   * default, a send-off becomes likely within about four hours of the start.
+   *
+   * @default 10800000
+   */
+  leadMs: number
 }
 
 export function createDefaultAnticipationConfig(): AnticipationConfig {
@@ -71,6 +91,8 @@ export function createDefaultAnticipationConfig(): AnticipationConfig {
     retentionFloor: 0.05,
     maxHorizonHours: 1440,
     maxWhatLength: 120,
+    settleMs: 1_800_000,
+    leadMs: 10_800_000,
   }
 }
 
@@ -158,4 +180,79 @@ export function asInitiativePlans(
   }
 
   return plans
+}
+
+/**
+ * How apt mentioning a plan is before it starts, `0` to `1`.
+ *
+ * The product of two terms. Nearness is `exp(-timeLeft / leadMs)`: it is 1 at
+ * the start and small a day ahead. Settledness grows from 0 after the plan
+ * was noted, because she answered it then. It is zero once the plan has
+ * started, and zero after she mentioned it once.
+ */
+export function anticipationImminence(
+  anticipation: Anticipation,
+  now: number,
+  config: Partial<AnticipationConfig> = {},
+): number {
+  const resolved = { ...createDefaultAnticipationConfig(), ...config }
+  const leftMs = anticipation.dueAt - now
+  const heldMs = now - anticipation.notedAt
+
+  if (anticipation.sentOffAt !== undefined || !Number.isFinite(leftMs) || leftMs <= 0 || !(heldMs > 0))
+    return 0
+
+  const nearness = resolved.leadMs <= 0 ? 0 : Math.exp(-leftMs / resolved.leadMs)
+  const settled = resolved.settleMs <= 0 ? 1 : 1 - Math.exp(-heldMs / resolved.settleMs)
+
+  return nearness * settled
+}
+
+/**
+ * Offers the plans still ahead as things the character can mention before
+ * they start. Plans she already mentioned, and plans that started, are left out.
+ */
+export function asUpcomingPlans(
+  anticipations: readonly Anticipation[],
+  now: number,
+  config: Partial<AnticipationConfig> = {},
+): UpcomingPlan[] {
+  const plans: UpcomingPlan[] = []
+
+  for (const anticipation of anticipations) {
+    const salience = anticipationImminence(anticipation, now, config)
+    if (salience > 0)
+      plans.push({ id: anticipation.id, what: anticipation.what, salience, dueInMs: anticipation.dueAt - now })
+  }
+
+  return plans
+}
+
+/**
+ * The next plan that starts within `horizonMs` and that she has not
+ * mentioned yet, or `undefined`. For a moment that is a send-off anyway, such
+ * as a good night: the plan can be far ahead by the clock and still be the
+ * next thing the other party does.
+ */
+export function nextUpcoming(
+  anticipations: readonly Anticipation[],
+  now: number,
+  horizonMs: number,
+): Anticipation | undefined {
+  let next: Anticipation | undefined
+
+  for (const anticipation of anticipations) {
+    const leftMs = anticipation.dueAt - now
+    if (anticipation.sentOffAt !== undefined || !(leftMs > 0) || leftMs > horizonMs)
+      continue
+    if (next === undefined || anticipation.dueAt < next.dueAt)
+      next = anticipation
+  }
+
+  return next
+}
+
+/** Marks a plan as mentioned before its start, at `at`. She mentions a plan once. */
+export function markSentOff(anticipation: Anticipation, at: number): Anticipation {
+  return { ...anticipation, sentOffAt: at }
 }

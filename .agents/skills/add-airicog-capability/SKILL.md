@@ -217,17 +217,21 @@ from that install. Locally, `dist/` is missing when the postinstall failed,
 and vue-tsc then reports hundreds of unrelated errors. After you change an
 export, `dist/` is out of date until you build again.
 
-**Tests that use Web Locks behave differently here.** Node 22 has no
-`navigator.locks`, so code that guards with it, such as the co-play session
-lock, takes the unlocked path locally and the locked path in CI. To reproduce
-a CI-only failure, add a minimal `navigator.locks` stand-in at the top of the
-test file, run it, and remove it before you commit. A test that holds a lock
-must release it in `afterEach`, or the next test cannot take it.
+**Tests that use Web Locks behave differently on Node 22.** CI runs Node 26
+(`.github/actions/setup-workspace`). Node 24 and later have `navigator.locks`,
+but Node 22 does not. On Node 22, code that guards with it, such as the
+co-play session lock, takes the unlocked path. To reproduce a CI-only failure,
+run the test on Node 24 or later if one is installed. Otherwise add a minimal
+`navigator.locks` stand-in at the top of the test file, and remove it before
+you commit. A test that holds a lock must release it in `afterEach`, or the
+next test cannot take it.
 
 **Some failures are known and not yours.** `chat.contract.test.ts >
 routes cancellation from a follower window to the leader runtime` needs
-`navigator.locks`. It fails locally on unchanged `main` and passes in CI. For
-any other local failure, test unchanged `main` before you call it yours.
+`navigator.locks`. On Node 22 it fails on unchanged `main`. On Node 24 and in
+CI it passes. For any other local failure, test unchanged `main` before you
+call it yours. Build the packages first, because an old `dist/` also fails
+stage-ui tests.
 Use `git worktree add <dir> origin/main` or `git show origin/main:<path>` for
 that. Do not use `git stash`: all worktrees of a repository share one stash,
 so a parallel run can pop your changes or give you its own.
@@ -298,8 +302,9 @@ what.
 | `ERR_PNPM_OUTDATED_LOCKFILE` after adding a dependency | Frozen lockfile in CI mode | `--no-frozen-lockfile` |
 | `pnpm run …` hangs with no output in a fresh container | Dependencies not installed; pnpm fetching before `run` | `CI=true pnpm install` first; if corepack itself hangs behind a proxy, set `NODE_USE_ENV_PROXY=1` |
 | stage-ui typecheck reports hundreds of errors in packages you did not touch | `dist/` is missing or old, and `exports` point at it | `pnpm run build:packages`, then typecheck again |
+| After a pull, stage-ui tests fail: a mock was never called, or a call threw and a `catch` hid it | `dist/` is older than the source, so a new export is missing at runtime | `pnpm run build:packages`, then run the tests again |
 | `pnpm run` fails again on install after a failed postinstall | pnpm checks dependencies before each run | `pnpm_config_verify_deps_before_run=false` in the environment |
-| A test passes here and fails in CI, near a session or lock | Node 22 has no `navigator.locks`, so the lock path never ran locally | Reproduce with a `navigator.locks` stand-in. Release locks in `afterEach` |
+| A test passes here and fails in CI, near a session or lock | Node 22 has no `navigator.locks`, so the lock path never ran locally | Run it on Node 24 or later, or with a `navigator.locks` stand-in. Release locks in `afterEach` |
 | CodeQL "Polynomial regular expression used on uncontrolled data" | An anchored `[…]+$` on a model reply | Trim by index scan, and add a long-run test |
 | A side model call uses the wrong model, or a card setting applies to the wrong session | It read the selected card or the global `activeModel` | Read the session's character: `getCard(personaOf(sessionId))` and `getModules(characterId)` |
 | Orchestrator tests: `initialize` expects 1 argument, or a loop never starts | The orchestrator starts consumers only in the leader | Pass a leadership runtime that reports leader. Start loops in `startConsumers` |
